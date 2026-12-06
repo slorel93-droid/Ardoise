@@ -229,6 +229,12 @@ pub struct Item {
     /// (flèches, traits) ne l'utilisent pas : leurs points sont tournés directement.
     #[serde(default)]
     pub rotation: f32,
+    /// Rotation du texte d'une forme ou d'une note, en plus de celle de l'élément.
+    #[serde(default)]
+    pub text_angle: f32,
+    /// Texte toujours horizontal, quelle que soit la rotation de l'élément.
+    #[serde(default)]
+    pub text_upright: bool,
 }
 
 /// Ramène un angle dans ]-π, π].
@@ -255,6 +261,20 @@ pub fn rotate_point(p: Pos2, c: Pos2, a: f32) -> Pos2 {
 
 impl Item {
     /// L'élément tourne-t-il comme un bloc (rotation stockée) ? Sinon ses points sont tournés.
+    /// Rotation à appliquer au texte par rapport à l'élément.
+    pub fn text_turn(&self) -> f32 {
+        if self.text_upright {
+            -self.rotation
+        } else {
+            self.text_angle
+        }
+    }
+
+    /// Élément qui porte un texte (forme, note) : rotation du texte proposée.
+    pub fn has_inner_text(&self) -> bool {
+        matches!(self.kind, Kind::Shape { .. } | Kind::Note { .. })
+    }
+
     pub fn rotates_as_box(&self) -> bool {
         !matches!(self.kind, Kind::Arrow { .. } | Kind::Pen { .. })
     }

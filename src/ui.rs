@@ -299,6 +299,7 @@ impl App {
         }
         let boxes = sel.len() == 1 && items.iter().all(|i| i.rotates_as_box());
         let pivot = items.iter().map(|i| i.aabb()).reduce(|a, b| a.union(b)).unwrap().center();
+        let inner_text = items.iter().all(|i| i.has_inner_text());
         ui.label("Rotation");
         let t = crate::layout::target(ui.ctx(), 24.0);
         ui.horizontal(|ui| {
@@ -321,6 +322,33 @@ impl App {
                 self.apply("rotation", |i| if !i.locked { i.rotation = 0.0 });
             }
         });
+        // Rotation du texte des formes et des notes, indépendante de l'élément
+        if inner_text {
+            ui.label("Rotation du texte");
+            let upright = first.text_upright;
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(!upright, |ui| {
+                    let mut deg = first.text_angle.to_degrees();
+                    if ui.add(egui::DragValue::new(&mut deg).speed(1.0).range(-180.0..=180.0).suffix("°").max_decimals(1)).changed() {
+                        let a = crate::model::norm_angle(deg.to_radians());
+                        self.apply("text_angle", |i| if !i.locked { i.text_angle = a });
+                    }
+                    for (label, tip, d) in [("↺", "Texte : quart de tour à gauche", -90f32), ("↻", "Texte : quart de tour à droite", 90.0)] {
+                        if ui.add_sized([t + 6.0, t], Button::new(label)).on_hover_text(tip).clicked() {
+                            let d = d.to_radians();
+                            self.apply("text_angle_q", |i| if !i.locked { i.text_angle = crate::model::norm_angle(i.text_angle + d) });
+                        }
+                    }
+                    if first.text_angle != 0.0 && ui.add_sized([t + 6.0, t], Button::new("0°")).on_hover_text("Texte dans le sens de l'élément").clicked() {
+                        self.apply("text_angle", |i| if !i.locked { i.text_angle = 0.0 });
+                    }
+                });
+            });
+            let mut up = upright;
+            if ui.checkbox(&mut up, "Texte toujours horizontal").on_hover_text("Le texte reste droit même si l'élément est tourné").changed() {
+                self.apply("text_upright", |i| if !i.locked { i.text_upright = up });
+            }
+        }
         ui.add_space(2.0);
     }
 
@@ -1734,7 +1762,7 @@ impl App {
                     ("Modifier", &[
                         ("Glisser", "Déplacer (Maj : selon un axe, Alt : dupliquer)"),
                         ("Poignées", "Redimensionner (Maj : garder / libérer les proportions)"),
-                        ("Poignée ↻", "Tourner (Maj : crans de 15°) ; au doigt, deux doigts sur la sélection"),
+                        ("Poignée ↻", "Tourner (Maj : crans de 15°) ; au doigt, deux doigts sur la sélection ; texte : Propriétés › Rotation du texte"),
                         ("Double-clic / Entrée", "Modifier le texte ; ouvrir un fichier ou un lien"),
                         ("Échap  /  Ctrl+Entrée", "Terminer la saisie"),
                         ("Flèches (Maj)", "Déplacer finement (×10)"),

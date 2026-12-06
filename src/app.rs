@@ -730,7 +730,7 @@ impl App {
 
     pub fn push_item(&mut self, rect: Rect, kind: Kind) -> u64 {
         let id = self.new_id();
-        let mut it = Item { id, rect, kind, locked: false, group: None, hidden: false, name: None, rotation: 0.0 };
+        let mut it = Item { id, rect, kind, locked: false, group: None, hidden: false, name: None, rotation: 0.0, text_angle: 0.0, text_upright: false };
         it.refresh_bounds();
         self.items.push(it);
         id

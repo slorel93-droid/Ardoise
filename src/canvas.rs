@@ -1815,17 +1815,27 @@ impl App {
                         continue;
                     }
                     if !text.is_empty() {
+                        // texte tourné : au quart de tour, il se met à la ligne sur la hauteur
+                        let turn = it.text_turn();
+                        let swap = turn.sin().abs() > std::f32::consts::FRAC_1_SQRT_2;
+                        let tfrom = self.ctx.graphics_mut(|g| g.entry(layer).next_idx().0);
                         // retours à la ligne et hauteur calculés à 100 % : indépendants du zoom
                         let pad_w = shape.pad(it.rect);
-                        let (lines, h_ref) = stable_lines(painter, text, *size, fx, it.rect.width() - 2.0 * pad_w);
+                        let wid = if swap { it.rect.height() } else { it.rect.width() };
+                        let (lines, h_ref) = stable_lines(painter, text, *size, fx, wid - 2.0 * pad_w);
                         let h = h_ref + 2.0 * pad_w;
-                        if h > it.rect.width() && (h - it.rect.height()).abs() > 0.01 && h > it.rect.height() {
+                        if !swap && h > it.rect.width() && (h - it.rect.height()).abs() > 0.01 && h > it.rect.height() {
                             height_updates.push((it.id, h));
                         }
                         let px = size * z;
                         if px >= 3.0 {
                             let col = Color32::from_gray(30);
-                            paint_lines(&painter.with_clip_rect(sr.intersect(self.canvas)), &lines, qsize(px), col, fx, sr.shrink(pad_w * z));
+                            let tr = if swap { Rect::from_center_size(sr.center(), vec2(sr.height(), sr.width())) } else { sr };
+                            let clip = if turn == 0.0 { sr.intersect(self.canvas) } else { self.canvas };
+                            paint_lines(&painter.with_clip_rect(clip), &lines, qsize(px), col, fx, tr.shrink(pad_w * z));
+                        }
+                        if turn != 0.0 {
+                            rotate_painted(&self.ctx, layer, (tfrom, sr.center(), turn), self.canvas);
                         }
                     }
                 }
@@ -1833,6 +1843,11 @@ impl App {
                     let sw = (width * z).max(0.6);
                     crate::stencils::draw(painter, *shape, sr, Stroke::new(sw, self.ink(*stroke)), *fill, *dashed);
                     if !editing && !text.is_empty() && size * z >= 3.0 {
+                        let turn = it.text_turn();
+                        let swap = turn.sin().abs() > std::f32::consts::FRAC_1_SQRT_2;
+                        let tfrom = self.ctx.graphics_mut(|g| g.entry(layer).next_idx().0);
+                        // pivot du texte : centre de la forme, ou de l'étiquette dessus/dessous
+                        let mut pivot = sr.center();
                         let pad = 8.0 * z;
                         let col = self.shape_label_color(*shape, *text_color, *fill);
                         let font = FontId::proportional(qsize(size * z));
@@ -1842,22 +1857,31 @@ impl App {
                                 let mut job = LayoutJob::simple(text.clone(), font, col, ww);
                                 job.halign = Align::Center;
                                 let g = painter.layout_job(job);
-                                painter.galley(pos2(sr.center().x, sr.max.y + 3.0 * z), g, col);
+                                let at = pos2(sr.center().x, sr.max.y + 3.0 * z);
+                                pivot = at + vec2(0.0, g.size().y / 2.0);
+                                painter.galley(at, g, col);
                             }
                             crate::stencils::LabelPos::Top => {
                                 let mut job = LayoutJob::single_section(text.clone(), egui::TextFormat::simple(FontId::new(qsize(size * z), FontFamily::Name("bold".into())), col));
                                 job.wrap = TextWrapping { max_width: (sr.width() - 2.0 * pad).max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
                                 job.halign = Align::Center;
                                 let g = painter.layout_job(job);
-                                painter.galley(pos2(sr.center().x, sr.min.y + 6.0 * z), g, col);
+                                let at = pos2(sr.center().x, sr.min.y + 6.0 * z);
+                                pivot = at + vec2(0.0, g.size().y / 2.0);
+                                painter.galley(at, g, col);
                             }
                             crate::stencils::LabelPos::Center => {
-                                let mut job = LayoutJob::simple(text.clone(), font, col, (sr.width() - 2.0 * pad).max(1.0));
+                                let wid = if swap { sr.height() } else { sr.width() };
+                                let mut job = LayoutJob::simple(text.clone(), font, col, (wid - 2.0 * pad).max(1.0));
                                 job.halign = Align::Center;
                                 let g = painter.layout_job(job);
                                 let pos = pos2(sr.center().x, sr.center().y - g.size().y / 2.0);
-                                painter.with_clip_rect(sr.expand(2.0).intersect(self.canvas)).galley(pos, g, col);
+                                let clip = if turn == 0.0 { sr.expand(2.0).intersect(self.canvas) } else { self.canvas };
+                                painter.with_clip_rect(clip).galley(pos, g, col);
                             }
+                        }
+                        if turn != 0.0 {
+                            rotate_painted(&self.ctx, layer, (tfrom, pivot, turn), self.canvas);
                         }
                     }
                 }

@@ -464,7 +464,7 @@ impl App {
             ui.add_space(6.0);
             ui.vertical_centered(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
-                let tools: [(Tool, &str); 13] = [
+                let tools: [(Tool, &str); 14] = [
                     (Tool::Select, "Sélection (V)\nCliquer, glisser, redimensionner"),
                     (Tool::Hand, "Main (H)\nAstuce : Espace + glisser ou clic molette"),
                     (Tool::Text, "Texte (T)\nAstuce : double-cliquez n'importe où"),
@@ -477,6 +477,7 @@ impl App {
                     (Tool::Line, "Ligne (L)"),
                     (Tool::Pen, "Crayon (P)"),
                     (Tool::Marker, "Surligneur (M)"),
+                    (Tool::Eraser, "Gomme (E)\nEfface une partie des traits du crayon et du surligneur.\nS Pen : maintenez le bouton du stylet pour gommer."),
                     (Tool::Laser, "Pointeur laser (K)\nPour les réunions : maintenez le clic, la traînée s'efface toute seule.\nRien n'est ajouté à l'ardoise."),
                 ];
                 for (t, tip) in tools {
@@ -671,8 +672,12 @@ impl App {
     // ------------------------------------------------------------ propriétés
 
     fn props_panel(&mut self, ui: &mut Ui) {
-        egui::Panel::right("props").resizable(false).exact_size(252.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
+        // Au doigt, les commandes font 44 px : 252 px ne suffisaient plus et le contenu
+        // débordait de l'écran (Galaxy Tab en paysage).
+        let w = if crate::layout::is_touch(ui.ctx()) { 340.0 } else { 252.0 };
+        egui::Panel::right("props").resizable(false).exact_size(w).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+                ui.set_max_width(ui.available_width());
                 ui.add_space(6.0);
                 self.props_contents(ui);
                 ui.add_space(10.0);
@@ -883,6 +888,7 @@ impl App {
             Tool::Line => "Ligne",
             Tool::Pen => "Crayon",
             Tool::Marker => "Surligneur",
+            Tool::Eraser => "Gomme",
             _ => "",
         };
         ui.heading(name);
@@ -905,6 +911,11 @@ impl App {
                 if let Some(c) = self.color_row(ui, self.style.note_color, &NOTE_COLORS, false, "tn") {
                     self.style.note_color = c;
                 }
+            }
+            Tool::Eraser => {
+                ui.label("Taille de la gomme");
+                ui.add(egui::Slider::new(&mut self.style.eraser, 4.0..=80.0).suffix(" px"));
+                ui.label(RichText::new("Efface seulement la partie touchée des traits du crayon et du surligneur.").small().weak());
             }
             Tool::Marker => {
                 ui.label("Couleur");
@@ -1863,7 +1874,7 @@ impl App {
         });
         self.actions.extend(acts);
 
-        let tool_keys: [(Key, Tool); 14] = [
+        let tool_keys: [(Key, Tool); 15] = [
             (Key::C, Tool::Connector),
             (Key::V, Tool::Select),
             (Key::H, Tool::Hand),
@@ -1876,6 +1887,7 @@ impl App {
             (Key::L, Tool::Line),
             (Key::P, Tool::Pen),
             (Key::M, Tool::Marker),
+            (Key::E, Tool::Eraser),
             (Key::K, Tool::Laser),
             (Key::S, Tool::Select),
         ];
@@ -2079,6 +2091,18 @@ fn paint_tool_icon(p: &egui::Painter, r: egui::Rect, tool: Tool, col: Color32) {
             let d = c + vec2(3.0, -3.0);
             p.line_segment([a, d], Stroke::new(2.5, red.gamma_multiply(0.35)));
             crate::laser::dot(p, d, red, 0.55);
+        }
+        Tool::Eraser => {
+            // gomme inclinée : corps + bout rose
+            let d = vec2(0.7071, -0.7071);
+            let n = vec2(0.7071, 0.7071);
+            let quad = |from: f32, to: f32| {
+                let (a, b) = (c + d * from, c + d * to);
+                vec![a - n * 4.5, b - n * 4.5, b + n * 4.5, a + n * 4.5]
+            };
+            p.add(egui::Shape::convex_polygon(quad(-9.0, -2.0), Color32::from_rgb(240, 128, 150), Stroke::new(1.2, col)));
+            p.add(egui::Shape::convex_polygon(quad(-2.0, 9.0), Color32::TRANSPARENT, Stroke::new(1.2, col)));
+            p.line_segment([r.left_bottom() + vec2(2.0, -1.0), r.left_bottom() + vec2(9.0, -1.0)], Stroke::new(1.2, col));
         }
         Tool::Marker => {
             let a = r.left_bottom() + vec2(4.0, -4.0);

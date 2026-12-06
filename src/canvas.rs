@@ -680,10 +680,12 @@ impl App {
             }
             let origin = press_origin.or(pointer).unwrap_or(self.canvas.center());
             let w = self.to_world(origin);
+            // S Pen : bouton maintenu (ou bout gomme) → gomme, quel que soit l'outil
+            let tool = if platform::stylus_erasing() { Tool::Eraser } else { self.tool };
             if panning {
                 self.drag = Drag::Pan;
             } else {
-                match self.tool {
+                match tool {
                     Tool::Select => self.begin_select_drag(origin, w, mods),
                     Tool::Hand => self.drag = Drag::Pan,
                     Tool::Laser => {}
@@ -738,6 +740,11 @@ impl App {
                         self.selection = vec![id];
                         self.drag = Drag::Create { id, start: w };
                     }
+                    Tool::Eraser => {
+                        self.checkpoint();
+                        let changed = self.erase_segment(w, w);
+                        self.drag = Drag::Erase { last: w, changed };
+                    }
                     Tool::Pen | Tool::Marker => {
                         self.checkpoint();
                         let (color, width) = if self.tool == Tool::Marker {
@@ -775,10 +782,17 @@ impl App {
                     self.stop_edit();
                 }
                 let w = self.to_world(p);
+                let tool = if platform::stylus_erasing() { Tool::Eraser } else { self.tool };
                 if !panning {
-                    match self.tool {
+                    match tool {
                         Tool::Select => self.select_click(p, w, mods),
                         Tool::Laser => {}
+                        Tool::Eraser => {
+                            self.checkpoint();
+                            if !self.erase_segment(w, w) {
+                                self.undo.pop();
+                            }
+                        }
                         Tool::Text => {
                             self.add_text_at(w, true);
                             self.tool = Tool::Select;
@@ -1134,6 +1148,11 @@ impl App {
                     }
                 }
             }
+            Drag::Erase { last, changed } => {
+                let a = *last;
+                *changed |= self.erase_segment(a, w);
+                *last = w;
+            }
             Drag::Draw { id } => {
                 let min_d = 1.5 / zoom;
                 if let Some(it) = self.item_mut(*id) {
@@ -1159,6 +1178,11 @@ impl App {
         self.guides.clear();
         self.snap_hint = None;
         match drag {
+            Drag::Erase { changed, .. } => {
+                if !changed {
+                    self.undo.pop();
+                }
+            }
             Drag::Move { orig, .. } => {
                 if std::mem::take(&mut self.trash_hot) && self.trash_enabled() {
                     // relâché sur la corbeille : suppression (le point d'annulation
@@ -1968,6 +1992,92 @@ impl App {
         }
     }
 
+    /// Gomme : retire des traits (crayon, surligneur) tout ce qui est à moins du rayon
+    /// de la gomme du segment a→b (monde). Un trait coupé en deux devient deux traits.
+    /// Renvoie vrai si quelque chose a été effacé.
+    pub(crate) fn erase_segment(&mut self, a: Pos2, b: Pos2) -> bool {
+        let r = self.style.eraser / self.zoom;
+        let reach = Rect::from_two_pos(a, b);
+        let mut changed = false;
+        let mut i = 0;
+        while i < self.items.len() {
+            let it = &self.items[i];
+            let Kind::Pen { points, color, width } = &it.kind else {
+                i += 1;
+                continue;
+            };
+            let rr = r + width / 2.0;
+            if it.locked || it.hidden || points.is_empty() || !it.rect.expand(rr).intersects(reach.expand(rr)) {
+                i += 1;
+                continue;
+            }
+            let hit = |p: Pos2| seg_dist(p, a, b) <= rr;
+            // points intermédiaires sur les longs segments (lignes droites avec Maj)
+            let step = (rr * 0.5).max(0.5 / self.zoom);
+            let mut dense = Vec::with_capacity(points.len());
+            for s in points.windows(2) {
+                let n = ((s[0].distance(s[1]) / step).ceil() as usize).max(1);
+                for k in 0..n {
+                    dense.push(s[0].lerp(s[1], k as f32 / n as f32));
+                }
+            }
+            dense.push(*points.last().unwrap());
+            if !dense.iter().any(|p| hit(*p)) {
+                i += 1;
+                continue;
+            }
+            let (color, width) = (*color, *width);
+            let mut runs: Vec<Vec<Pos2>> = Vec::new();
+            let mut cur: Vec<Pos2> = Vec::new();
+            for p in dense {
+                if hit(p) {
+                    if cur.len() >= 2 {
+                        runs.push(std::mem::take(&mut cur));
+                    } else {
+                        cur.clear();
+                    }
+                } else {
+                    cur.push(p);
+                }
+            }
+            if cur.len() >= 2 {
+                runs.push(cur);
+            }
+            let base = self.items.remove(i);
+            changed = true;
+            for (k, run) in runs.into_iter().enumerate() {
+                let mut ni = base.clone();
+                if k > 0 {
+                    ni.id = self.new_id();
+                    ni.name = None;
+                }
+                ni.kind = Kind::Pen { points: run, color, width };
+                ni.refresh_bounds();
+                self.items.insert(i, ni);
+                i += 1;
+            }
+        }
+        if changed {
+            self.selection.retain(|id| self.items.iter().any(|i| i.id == *id));
+            self.mark_dirty();
+        }
+        changed
+    }
+
+    /// Cercle de la gomme sous le pointeur.
+    fn paint_eraser_cursor(&self, ctx: &egui::Context) {
+        if self.tool != Tool::Eraser || self.export_hide_ui {
+            return;
+        }
+        let Some(p) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+        if !self.canvas.contains(p) {
+            return;
+        }
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::new("ardoise_eraser")));
+        let col = if self.dark { Color32::from_gray(220) } else { Color32::from_gray(60) };
+        painter.circle(p, self.style.eraser, Color32::from_white_alpha(60), egui::Stroke::new(1.2, col));
+    }
+
     /// Corbeille par glisser-déposer : seulement au doigt (mode tactile).
     fn trash_enabled(&self) -> bool {
         crate::layout::is_touch(&self.ctx)
@@ -2001,6 +2111,7 @@ impl App {
     fn paint_overlays(&mut self, ui: &Ui, painter: &Painter) {
         let ctx = ui.ctx();
         self.paint_trash(ctx);
+        self.paint_eraser_cursor(ctx);
         if self.items.is_empty() && !self.export_hide_ui {
             let c = self.canvas.center();
             // gris lisible (≥ 4,5:1 sur le fond de l'ardoise)

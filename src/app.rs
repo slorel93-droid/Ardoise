@@ -27,6 +27,8 @@ pub enum Tool {
     Connector,
     /// Pointeur laser (réunions) : n'ajoute rien à l'ardoise.
     Laser,
+    /// Gomme : efface une partie des traits du crayon et du surligneur.
+    Eraser,
 }
 
 impl Tool {
@@ -48,6 +50,8 @@ pub struct Style {
     pub end: Head,
     pub marker_color: Color32,
     pub route: Route,
+    /// Rayon de la gomme, en pixels écran.
+    pub eraser: f32,
 }
 
 impl Default for Style {
@@ -64,6 +68,7 @@ impl Default for Style {
             end: Head::Arrow,
             marker_color: Color32::from_rgba_unmultiplied(255, 214, 0, 110),
             route: Route::Straight,
+            eraser: 14.0,
         }
     }
 }
@@ -232,6 +237,8 @@ pub enum Drag {
     Band { start: Pos2, cur: Pos2, base: Vec<u64> },
     Create { id: u64, start: Pos2 },
     Draw { id: u64 },
+    /// Gomme en cours : dernier point (monde) et « quelque chose a été effacé ».
+    Erase { last: Pos2, changed: bool },
 }
 
 /// Ardoise d'un onglet inactif. Les données de l'onglet actif vivent dans `App`

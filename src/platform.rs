@@ -214,6 +214,12 @@ pub fn data_dir() -> PathBuf {
 
 // ---------------------------------------------------------------- Android
 
+/// Hors Android : pas de stylet géré (ARDOISE_TEST_STYLUS_ERASE=1 pour les tests).
+#[cfg(not(target_os = "android"))]
+pub fn stylus_erasing() -> bool {
+    std::env::var_os("ARDOISE_TEST_STYLUS_ERASE").is_some()
+}
+
 /// Hors Android : uniquement pour les tests (ARDOISE_TEST_INSETS=gauche,haut,droite,bas en pixels).
 #[cfg(not(target_os = "android"))]
 pub fn system_insets_px() -> Option<[f32; 4]> {
@@ -281,6 +287,12 @@ pub fn system_insets_px() -> Option<[f32; 4]> {
         return None; // pas encore connu
     }
     Some([r.left.max(0) as f32, r.top.max(0) as f32, (w - r.right).max(0) as f32, (h - r.bottom).max(0) as f32])
+}
+
+/// S Pen : bouton latéral maintenu ou bout gomme → la pointe gomme.
+#[cfg(target_os = "android")]
+pub fn stylus_erasing() -> bool {
+    winit::platform::android::stylus_state() & 0b110 != 0
 }
 
 /// Dossier où sont enregistrées les ardoises sur Android.

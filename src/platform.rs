@@ -214,8 +214,16 @@ pub fn data_dir() -> PathBuf {
 
 // ---------------------------------------------------------------- Android
 
+/// Hors Android : uniquement pour les tests (ARDOISE_TEST_INSETS=gauche,haut,droite,bas en pixels).
+#[cfg(not(target_os = "android"))]
+pub fn system_insets_px() -> Option<[f32; 4]> {
+    let v: Vec<f32> = std::env::var("ARDOISE_TEST_INSETS").ok()?.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    (v.len() == 4).then(|| [v[0], v[1], v[2], v[3]])
+}
+
 #[cfg(target_os = "android")]
 struct AndroidEnv {
+    app: winit::platform::android::activity::AndroidApp,
     vm: usize,
     activity: usize,
     data: PathBuf,
@@ -244,7 +252,7 @@ pub fn android_init(app: &winit::platform::android::activity::AndroidApp) {
         app.external_data_path().unwrap_or_else(|| data.clone()).join("Ardoises")
     };
     let _ = std::fs::create_dir_all(&boards);
-    let _ = ANDROID.set(AndroidEnv { vm: app.vm_as_ptr() as usize, activity: app.activity_as_ptr() as usize, data, boards });
+    let _ = ANDROID.set(AndroidEnv { app: app.clone(), vm: app.vm_as_ptr() as usize, activity: app.activity_as_ptr() as usize, data, boards });
 }
 
 /// (JavaVM*, jobject de l'activité) pour les appels JNI.
@@ -258,6 +266,21 @@ pub fn data_dir() -> PathBuf {
     let dir = ANDROID.get().map(|a| a.data.clone()).unwrap_or_else(|| std::env::temp_dir().join("Ardoise"));
     let _ = std::fs::create_dir_all(&dir);
     dir
+}
+
+/// Marges (gauche, haut, droite, bas), en pixels physiques, couvertes par les barres
+/// du système (barre de navigation, barre des tâches des tablettes). Sur une tablette
+/// en paysage, elles cachaient le bas de la barre d'outils et des panneaux.
+#[cfg(target_os = "android")]
+pub fn system_insets_px() -> Option<[f32; 4]> {
+    let a = ANDROID.get()?;
+    let win = a.app.native_window()?;
+    let (w, h) = (win.width(), win.height());
+    let r = a.app.content_rect();
+    if r.right <= r.left || r.bottom <= r.top {
+        return None; // pas encore connu
+    }
+    Some([r.left.max(0) as f32, r.top.max(0) as f32, (w - r.right).max(0) as f32, (h - r.bottom).max(0) as f32])
 }
 
 /// Dossier où sont enregistrées les ardoises sur Android.

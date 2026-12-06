@@ -10,6 +10,7 @@ use egui::{
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &Context, raw: &mut egui::RawInput) {
+        crate::layout::apply_system_insets(ctx, raw);
         // On gère nous-mêmes Ctrl+C / Ctrl+X / Ctrl+V pour pouvoir coller images et fichiers.
         let editing_text = ctx.egui_wants_keyboard_input();
         let mut out = Vec::with_capacity(raw.events.len());
@@ -51,6 +52,8 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        // Android : rien sous la barre de navigation / barre des tâches
+        crate::layout::reserve_system_insets(ui);
         let ctx = ui.ctx().clone();
         self.process_jobs();
         if self.crop_mode && self.selection != [self.crop_for] {

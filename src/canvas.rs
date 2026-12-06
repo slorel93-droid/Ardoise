@@ -758,6 +758,7 @@ impl App {
             if let Some(p) = pointer {
                 let w = self.to_world(p);
                 self.update_drag(resp.drag_delta(), w, mods);
+                self.trash_hot = self.trash_target().is_some_and(|(c, r)| p.distance(c) <= r + 12.0);
             }
         }
 
@@ -1159,6 +1160,22 @@ impl App {
         self.snap_hint = None;
         match drag {
             Drag::Move { orig, .. } => {
+                if std::mem::take(&mut self.trash_hot) && self.trash_enabled() {
+                    // relâché sur la corbeille : suppression (le point d'annulation
+                    // posé au début du glissé permet de tout récupérer avec Annuler)
+                    let ids: HashSet<u64> = orig.iter().map(|o| o.id).collect();
+                    let before = self.items.len();
+                    self.items.retain(|i| !ids.contains(&i.id) || i.locked);
+                    let n = before - self.items.len();
+                    self.selection.retain(|id| self.items.iter().any(|i| i.id == *id));
+                    self.mark_dirty();
+                    if n == 0 {
+                        self.toast("Élément verrouillé");
+                    } else {
+                        self.toast(if n == 1 { "Élément supprimé (Annuler pour le récupérer)".to_string() } else { format!("{n} éléments supprimés (Annuler pour les récupérer)") });
+                    }
+                    return;
+                }
                 let moved = orig.iter().any(|o| self.item(o.id).map(|i| i.rect != o.rect).unwrap_or(false));
                 if !moved {
                     self.undo.pop();
@@ -1951,8 +1968,39 @@ impl App {
         }
     }
 
+    /// Corbeille par glisser-déposer : seulement au doigt (mode tactile).
+    fn trash_enabled(&self) -> bool {
+        crate::layout::is_touch(&self.ctx)
+    }
+
+    /// Cercle « corbeille » (centre, rayon en points écran), visible pendant
+    /// le déplacement d'éléments en mode tactile, en bas au centre de l'ardoise.
+    pub(crate) fn trash_target(&self) -> Option<(Pos2, f32)> {
+        if !self.trash_enabled() || !matches!(self.drag, Drag::Move { .. }) || self.export_hide_ui {
+            return None;
+        }
+        let r = 30.0;
+        Some((pos2(self.canvas.center().x, self.canvas.bottom() - r - 24.0), r))
+    }
+
+    fn paint_trash(&self, ctx: &egui::Context) {
+        let Some((c, r)) = self.trash_target() else { return };
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::new("ardoise_trash")));
+        let (r, fill, fg) = if self.trash_hot {
+            (r * 1.25, Color32::from_rgb(220, 53, 69), Color32::WHITE)
+        } else if self.dark {
+            (r, Color32::from_rgba_unmultiplied(60, 60, 66, 235), Color32::from_gray(230))
+        } else {
+            (r, Color32::from_rgba_unmultiplied(255, 255, 255, 240), Color32::from_rgb(200, 40, 55))
+        };
+        painter.circle_filled(c + vec2(0.0, 2.0), r + 1.0, Color32::from_black_alpha(40));
+        painter.circle(c, r, fill, egui::Stroke::new(1.5, if self.trash_hot { fill } else { Color32::from_rgb(200, 40, 55) }));
+        painter.text(c, Align2::CENTER_CENTER, "🗑", FontId::proportional(r * 0.95), fg);
+    }
+
     fn paint_overlays(&mut self, ui: &Ui, painter: &Painter) {
         let ctx = ui.ctx();
+        self.paint_trash(ctx);
         if self.items.is_empty() && !self.export_hide_ui {
             let c = self.canvas.center();
             // gris lisible (≥ 4,5:1 sur le fond de l'ardoise)

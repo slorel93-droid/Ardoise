@@ -492,9 +492,18 @@ impl App {
         if self.render.is_none() {
             self.handle_view_input(ui, &resp);
             if self.tool == Tool::Laser {
+                // Laser : clic droit glissé = traînée lumineuse ; clic gauche = sélection
+                // et déplacement des éléments, exactement comme l'outil Sélection.
+                // (laser_input d'abord : le curseur de sélection — déplacer, redimensionner —
+                // remplace le curseur masqué quand on survole un élément.)
                 self.laser_input(ui, &resp);
+                self.tool = Tool::Select;
+                self.handle_tool_input(ui, &resp, true);
+                if self.tool == Tool::Select {
+                    self.tool = Tool::Laser;
+                }
             } else {
-                self.handle_tool_input(ui, &resp);
+                self.handle_tool_input(ui, &resp, false);
             }
             // dépôt depuis la bibliothèque
             if let Some(item) = resp.dnd_release_payload::<LibItem>() {
@@ -525,7 +534,10 @@ impl App {
         }
         self.text_editor(ui);
         self.cell_editor(ui);
-        self.context_menu(ui, &resp);
+        if self.tool != Tool::Laser {
+            // en mode laser, le clic droit sert à tracer : pas de menu contextuel
+            self.context_menu(ui, &resp);
+        }
         self.paint_overlays(ui, &painter);
         if self.tool == Tool::Laser && !self.export_hide_ui {
             self.paint_laser(ui, &painter);
@@ -549,14 +561,19 @@ impl App {
                 }
             }
         }
-        // Déplacement : clic molette ou clic droit glissé.
-        if resp.dragged_by(PointerButton::Middle) || resp.dragged_by(PointerButton::Secondary) {
+        // Déplacement : clic molette ou clic droit glissé (en mode laser, le clic droit
+        // glissé trace la traînée : seul le clic molette déplace la vue).
+        let right_pans = self.tool != Tool::Laser;
+        if resp.dragged_by(PointerButton::Middle) || (right_pans && resp.dragged_by(PointerButton::Secondary)) {
             self.offset -= resp.drag_delta() / self.zoom;
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         }
     }
 
-    fn handle_tool_input(&mut self, ui: &Ui, resp: &Response) {
+    /// `laser` : appelé depuis le pointeur laser (l'outil est alors temporairement
+    /// Sélection) : pas de zone de texte au double-clic dans le vide, et le clic droit
+    /// est réservé à la traînée.
+    fn handle_tool_input(&mut self, ui: &Ui, resp: &Response, laser: bool) {
         let ctx = ui.ctx().clone();
         let (mods, press_origin, pointer) = ui.input(|i| (i.modifiers, i.pointer.press_origin(), i.pointer.interact_pos()));
         let space = ui.input(|i| i.key_down(Key::Space)) && !ctx.egui_wants_keyboard_input();
@@ -803,14 +820,16 @@ impl App {
                         }
                     }
                     None => {
-                        self.add_text_at(w, true);
+                        if !laser {
+                            self.add_text_at(w, true);
+                        }
                     }
                 }
             }
         }
 
         // ---- clic droit : sélectionne ce qui est sous le pointeur
-        if resp.secondary_clicked() {
+        if resp.secondary_clicked() && !laser {
             if let Some(p) = pointer {
                 self.stop_edit();
                 let w = self.to_world(p);

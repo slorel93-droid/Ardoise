@@ -1,8 +1,9 @@
 //! Pointeur laser pour les réunions : un point lumineux suit la souris ; en maintenant le
-//! clic, il laisse une traînée qui s'efface d'elle-même. Rien n'est ajouté à l'ardoise.
+//! clic DROIT, il laisse une traînée qui s'efface d'elle-même. Rien n'est ajouté à l'ardoise.
+//! Le clic gauche reste libre pour sélectionner et déplacer les éléments (voir canvas_ui).
 
 use crate::app::App;
-use egui::{Color32, CursorIcon, Painter, Pos2, Response, Shape, Stroke, Ui};
+use egui::{Color32, CursorIcon, Painter, PointerButton, Pos2, Response, Shape, Stroke, Ui};
 
 /// Durée de vie de la traînée (secondes).
 const LIFE: f64 = 0.9;
@@ -25,13 +26,13 @@ pub struct Laser {
 
 impl App {
     pub fn laser_input(&mut self, ui: &Ui, resp: &Response) {
-        let (now, pos, down) = ui.input(|i| (i.time, i.pointer.hover_pos(), i.pointer.primary_down()));
+        let (now, pos, down) = ui.input(|i| (i.time, i.pointer.hover_pos(), i.pointer.secondary_down()));
         self.laser.pts.retain(|p| now - p.1 < LIFE);
         let over = pos.filter(|p| self.canvas.contains(*p));
         if over.is_some() {
             ui.ctx().set_cursor_icon(CursorIcon::None);
         }
-        let pressing = down && (resp.is_pointer_button_down_on() || resp.dragged());
+        let pressing = down && (resp.is_pointer_button_down_on() || resp.dragged_by(PointerButton::Secondary));
         if pressing {
             if !self.laser.was_down {
                 self.laser.stroke = self.laser.stroke.wrapping_add(1);

@@ -111,3 +111,29 @@ pub fn apply_density(ctx: &Context, touch: bool) {
     ctx.data_mut(|d| d.insert_temp(touch_id(), touch));
     ctx.all_styles_mut(|s| spacing(s, touch));
 }
+
+/// Réserve la place des barres du système (Android) : egui en déduit `content_rect`,
+/// et tous les panneaux (barre d'outils, Formes, Propriétés) restent au-dessus.
+pub fn apply_system_insets(ctx: &Context, raw: &mut egui::RawInput) {
+    let Some([l, t, r, b]) = crate::platform::system_insets_px() else { return };
+    let ppp = ctx.pixels_per_point().max(0.1);
+    raw.safe_area_insets = Some(egui::SafeAreaInsets(egui::epaint::MarginF32 { left: l / ppp, right: r / ppp, top: t / ppp, bottom: b / ppp }));
+}
+
+/// Bandes vides le long des barres du système, à poser avant tous les autres panneaux
+/// (les panneaux d'egui occupent toute la fenêtre, pas seulement `content_rect`).
+pub fn reserve_system_insets(ui: &mut egui::Ui) {
+    let outer = ui.ctx().viewport_rect();
+    let inner = ui.ctx().content_rect();
+    let sides = [
+        (egui::Panel::bottom("sys_inset_bottom"), outer.bottom() - inner.bottom()),
+        (egui::Panel::top("sys_inset_top"), inner.top() - outer.top()),
+        (egui::Panel::left("sys_inset_left"), inner.left() - outer.left()),
+        (egui::Panel::right("sys_inset_right"), outer.right() - inner.right()),
+    ];
+    for (panel, size) in sides {
+        if size >= 1.0 {
+            panel.exact_size(size).resizable(false).show_separator_line(false).frame(egui::Frame::NONE).show(ui, |_| {});
+        }
+    }
+}

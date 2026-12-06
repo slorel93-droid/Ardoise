@@ -300,6 +300,8 @@ pub struct App {
     pub style: Style,
     pub selection: Vec<u64>,
     pub drag: Drag,
+    /// Mode tactile : l'élément glissé est au-dessus du cercle « corbeille ».
+    pub trash_hot: bool,
     pub editing: Option<u64>,
     pub edit_focus: bool,
     pub crop_mode: bool,
@@ -409,6 +411,7 @@ impl App {
             style: Style::default(),
             selection: Vec::new(),
             drag: Drag::None,
+            trash_hot: false,
             editing: None,
             edit_focus: false,
             crop_mode: false,

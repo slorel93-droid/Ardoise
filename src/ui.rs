@@ -23,7 +23,7 @@ impl eframe::App for App {
                     if editing_text {
                         match k {
                             Key::V => {
-                                if let Ok(mut cb) = arboard::Clipboard::new() {
+                                if let Ok(mut cb) = crate::clipboard::Clipboard::new() {
                                     if let Ok(t) = cb.get_text() {
                                         out.push(Event::Paste(t.replace("\r\n", "\n")));
                                     }

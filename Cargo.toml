@@ -5,16 +5,33 @@ rust-version = "1.89"
 edition = "2021"
 description = "Ardoise infinie"
 
+[lib]
+name = "ardoise_app"
+path = "src/lib.rs"
+# cdylib : bibliothèque native chargée par l'apk Android.
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "ardoise"
+path = "src/main.rs"
+
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11"] }
 egui = { version = "0.38", features = ["serde", "monochrome_emoji_fonts"] }
-arboard = "3.7"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "tiff", "ico"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 open = "5"
 calamine = "0.39"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+arboard = "3.7"
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "android-native-activity"] }
+winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
+jni = "0.21"
 
 [target.'cfg(windows)'.dependencies]
 rfd = "0.18"
@@ -27,6 +44,27 @@ windows = { version = "0.101", features = [
   "Win32_Media_MediaFoundation", "Win32_Media_Audio", "Win32_System_Com_StructuredStorage",
   "Win32_System_Variant", "Win32_System_SystemInformation", "Win32_System_LibraryLoader",
 ] }
+
+# ---- Android (cargo apk build --release --lib)
+[package.metadata.android]
+package = "fr.ardoise.app"
+apk_name = "Ardoise"
+build_targets = ["aarch64-linux-android"]
+resources = "android/res"
+
+[package.metadata.android.sdk]
+min_sdk_version = 26
+target_sdk_version = 34
+
+[package.metadata.android.application]
+label = "Ardoise"
+icon = "@mipmap/ic_launcher"
+theme = "@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
+
+[package.metadata.android.application.activity]
+config_changes = "orientation|screenSize|screenLayout|keyboard|keyboardHidden|density|uiMode"
+launch_mode = "singleTask"
+orientation = "unspecified"
 
 [build-dependencies]
 embed-resource = "3"

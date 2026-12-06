@@ -319,7 +319,7 @@ pub struct App {
     pub actions: Vec<Action>,
     pub tx: mpsc::Sender<Job>,
     rx: mpsc::Receiver<Job>,
-    clipboard: Option<arboard::Clipboard>,
+    clipboard: Option<crate::clipboard::Clipboard>,
     pub(crate) internal_clip: Vec<Item>,
     clip_sig: Option<ClipSig>,
     pub(crate) paste_count: u32,
@@ -417,7 +417,7 @@ impl App {
             actions: Vec::new(),
             tx,
             rx,
-            clipboard: arboard::Clipboard::new().ok(),
+            clipboard: crate::clipboard::Clipboard::new().ok(),
             internal_clip: Vec::new(),
             clip_sig: None,
             paste_count: 0,
@@ -473,6 +473,7 @@ impl App {
             renaming: None,
             inbox_wait: Vec::new(),
         };
+        #[cfg(not(target_os = "android"))]
         app.spawn_inbox_watcher();
         app.doc_uid = new_doc_uid();
         app.load_settings();
@@ -1001,7 +1002,7 @@ impl App {
                     let raw = img.into_raw();
                     let hash = sample_hash(&raw);
                     if let Some(cb) = &mut self.clipboard {
-                        if cb.set_image(arboard::ImageData { width: w, height: h, bytes: raw.into() }).is_ok() {
+                        if cb.set_image(crate::clipboard::ImageData { width: w, height: h, bytes: raw.into() }).is_ok() {
                             sig = Some(ClipSig::Image { w, h, hash });
                         }
                     }
@@ -1071,7 +1072,7 @@ impl App {
     /// Écrit du texte dans le presse-papiers système.
     pub fn set_clipboard_text(&mut self, t: &str) {
         if self.clipboard.is_none() {
-            self.clipboard = arboard::Clipboard::new().ok();
+            self.clipboard = crate::clipboard::Clipboard::new().ok();
         }
         if let Some(cb) = &mut self.clipboard {
             let _ = cb.set_text(t.to_string());
@@ -1116,7 +1117,7 @@ impl App {
             return;
         }
         if self.clipboard.is_none() {
-            self.clipboard = arboard::Clipboard::new().ok();
+            self.clipboard = crate::clipboard::Clipboard::new().ok();
         }
         let Some(cb) = self.clipboard.as_mut() else {
             self.toast("Presse-papiers indisponible");
@@ -1378,12 +1379,20 @@ impl App {
         if self.prev_session.is_none() && self.index_dirty {
             self.write_session_index();
         }
+        // Android peut fermer l'appli à tout moment une fois en arrière-plan :
+        // dès qu'elle perd le focus, on enregistre la copie de travail tout de suite.
+        #[cfg(target_os = "android")]
+        if self.session_dirty && self.ctx.input(|i| i.viewport().focused == Some(false)) {
+            self.save_doc_async();
+            return;
+        }
         if self.session_dirty && self.last_autosave.elapsed() > Duration::from_secs(15) && matches!(self.drag, Drag::None) {
             self.save_doc_async();
         }
     }
 
     /// Surveille le dossier où une deuxième instance dépose ses fichiers.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     fn spawn_inbox_watcher(&self) {
         let dir = inbox_dir();
         if let Ok(rd) = std::fs::read_dir(&dir) {
@@ -1424,6 +1433,14 @@ impl App {
                 self.show_minimap = v["minimap"].as_bool().unwrap_or(true);
                 self.show_layers = v["layers"].as_bool().unwrap_or(false);
                 self.recent = v["recent"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+            }
+        }
+        // Android : pas de sélecteur de fichiers, on liste aussi les ardoises du dossier « Ardoise ».
+        #[cfg(target_os = "android")]
+        for p in platform::list_boards() {
+            let s = p.to_string_lossy().to_string();
+            if !self.recent.contains(&s) {
+                self.recent.push(s);
             }
         }
     }
@@ -1999,6 +2016,7 @@ pub fn inbox_dir() -> PathBuf {
 /// Une seule fenêtre Ardoise : si elle est déjà ouverte, on lui confie les fichiers
 /// passés en argument et on renvoie `None` (cette instance doit s'arrêter).
 /// Sinon renvoie le verrou, à garder jusqu'à la fin du programme.
+#[cfg(not(target_os = "android"))]
 pub fn single_instance() -> Option<Option<std::fs::File>> {
     let lock_path = platform::data_dir().join("instance.lock");
     let Ok(f) = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&lock_path) else {

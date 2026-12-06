@@ -106,6 +106,8 @@ pub fn pick_board() -> Option<PathBuf> {
 }
 #[cfg(not(windows))]
 pub fn pick_board() -> Option<PathBuf> {
+    // Android : pas de sélecteur natif, les ardoises du dossier « Ardoise » sont
+    // listées dans les récentes de l'écran d'accueil (voir `list_boards`).
     None
 }
 
@@ -113,9 +115,14 @@ pub fn pick_board() -> Option<PathBuf> {
 pub fn save_dialog(title: &str, name: &str, filter: (&str, &[&str])) -> Option<PathBuf> {
     rfd::FileDialog::new().set_title(title).set_file_name(name).add_filter(filter.0, filter.1).save_file()
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "android")))]
 pub fn save_dialog(_title: &str, name: &str, _filter: (&str, &[&str])) -> Option<PathBuf> {
     Some(std::env::temp_dir().join(name))
+}
+/// Android : enregistre directement dans le dossier des ardoises (Documents/Ardoise).
+#[cfg(target_os = "android")]
+pub fn save_dialog(_title: &str, name: &str, _filter: (&str, &[&str])) -> Option<PathBuf> {
+    Some(boards_dir().join(name))
 }
 
 #[cfg(windows)]
@@ -148,9 +155,14 @@ pub fn ask_save(title: &str, text: &str) -> Option<bool> {
         _ => None,
     }
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "android")))]
 pub fn ask_save(_title: &str, _text: &str) -> Option<bool> {
     Some(false)
+}
+/// Android : pas de boîte de dialogue bloquante, on enregistre toujours (aucune perte).
+#[cfg(target_os = "android")]
+pub fn ask_save(_title: &str, _text: &str) -> Option<bool> {
+    Some(true)
 }
 
 #[cfg(windows)]
@@ -189,6 +201,7 @@ pub fn print_image(_t: PrintTarget, _img: image::RgbaImage, _title: &str) -> Res
     Err("impression disponible uniquement sous Windows".into())
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
@@ -197,6 +210,70 @@ pub fn data_dir() -> PathBuf {
     let dir = base.join("Ardoise");
     let _ = std::fs::create_dir_all(&dir);
     dir
+}
+
+// ---------------------------------------------------------------- Android
+
+#[cfg(target_os = "android")]
+struct AndroidEnv {
+    vm: usize,
+    activity: usize,
+    data: PathBuf,
+    boards: PathBuf,
+}
+
+#[cfg(target_os = "android")]
+static ANDROID: std::sync::OnceLock<AndroidEnv> = std::sync::OnceLock::new();
+
+/// À appeler au tout début de `android_main`, avant de créer l'application.
+#[cfg(target_os = "android")]
+pub fn android_init(app: &winit::platform::android::activity::AndroidApp) {
+    let data = app.internal_data_path().unwrap_or_else(std::env::temp_dir).join("Ardoise");
+    let _ = std::fs::create_dir_all(&data);
+    // Dossier visible depuis le gestionnaire de fichiers, sinon dossier privé de l'appli.
+    let shared = PathBuf::from("/storage/emulated/0/Documents/Ardoise");
+    let writable = std::fs::create_dir_all(&shared).is_ok() && {
+        let probe = shared.join(".ecriture");
+        let ok = std::fs::write(&probe, b"ok").is_ok();
+        let _ = std::fs::remove_file(&probe);
+        ok
+    };
+    let boards = if writable {
+        shared
+    } else {
+        app.external_data_path().unwrap_or_else(|| data.clone()).join("Ardoises")
+    };
+    let _ = std::fs::create_dir_all(&boards);
+    let _ = ANDROID.set(AndroidEnv { vm: app.vm_as_ptr() as usize, activity: app.activity_as_ptr() as usize, data, boards });
+}
+
+/// (JavaVM*, jobject de l'activité) pour les appels JNI.
+#[cfg(target_os = "android")]
+pub fn android_jni() -> Option<(usize, usize)> {
+    ANDROID.get().map(|a| (a.vm, a.activity))
+}
+
+#[cfg(target_os = "android")]
+pub fn data_dir() -> PathBuf {
+    let dir = ANDROID.get().map(|a| a.data.clone()).unwrap_or_else(|| std::env::temp_dir().join("Ardoise"));
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+/// Dossier où sont enregistrées les ardoises sur Android.
+#[cfg(target_os = "android")]
+pub fn boards_dir() -> PathBuf {
+    ANDROID.get().map(|a| a.boards.clone()).unwrap_or_else(data_dir)
+}
+
+/// Ardoises présentes dans le dossier des ardoises (les plus récentes d'abord).
+#[cfg(target_os = "android")]
+pub fn list_boards() -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(boards_dir())
+        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| ext_of(p) == "ardoise").collect())
+        .unwrap_or_default();
+    v.sort_by_key(|p| std::cmp::Reverse(std::fs::metadata(p).and_then(|m| m.modified()).ok()));
+    v
 }
 
 // ---------------------------------------------------------------- Windows

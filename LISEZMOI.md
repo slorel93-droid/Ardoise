@@ -98,3 +98,15 @@
 ## Recompiler
 Rust stable ≥ 1.89 : `cargo build --release` (sous Windows, cible MSVC ou GNU). L'exécutable est dans `target\release\ardoise.exe`.
 Le rendu des PDF utilise l'API native `Windows.Data.Pdf` ; les miniatures viennent du shell Windows.
+
+## Version Android (tablette)
+La même base de code produit un `.apk` (Android 8 ou plus récent, processeurs ARM 64 bits).
+- Compiler : `cargo install cargo-apk`, installer le SDK et le NDK Android (variables `ANDROID_HOME` et `ANDROID_NDK_ROOT`), puis `cargo apk build --release --lib`. L'apk est dans `target/release/apk/Ardoise.apk`.
+- Les ardoises sont enregistrées dans `Documents/Ardoise` (ou, si ce dossier n'est pas accessible, dans le dossier privé de l'appli) et apparaissent dans les récentes de l'écran d'accueil.
+- La copie de travail est enregistrée dès que l'appli passe en arrière-plan.
+- Presse-papiers : texte seulement (pas d'images ni de fichiers).
+- Pas encore disponibles sur Android : sélecteur de fichiers, aperçus PDF, capture d'écran, OCR, impression, enregistrement vidéo.
+
+## Builds automatiques
+GitHub Actions (`.github/workflows/build.yml`) compile à chaque push l'`ardoise.exe` (Windows) et l'`Ardoise.apk` (Android) ; on les télécharge dans l'onglet *Actions*, rubrique *Artifacts*.
+Pour signer l'apk avec votre propre clé, ajoutez les secrets `ANDROID_KEYSTORE` (keystore en base64) et `ANDROID_KEYSTORE_PASSWORD` ; sinon il est signé avec une clé de test, installable en autorisant les « sources inconnues ».

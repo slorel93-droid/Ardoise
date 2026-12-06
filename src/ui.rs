@@ -206,6 +206,12 @@ impl App {
                 }
             }
             let mut custom = if current == INK { self.ink(INK) } else { current };
+            // `push_id` crée un sous-Ui qui, lui, ne passe jamais à la ligne : s'il ne
+            // reste pas la place, on change de ligne nous-mêmes. Sinon la rangée
+            // débordait du panneau Propriétés (8 couleurs de notes + ce bouton au doigt).
+            if ui.available_size_before_wrap().x < ui.spacing().interact_size.x.max(44.0) {
+                ui.end_row();
+            }
             ui.push_id(id, |ui| {
                 if egui::color_picker::color_edit_button_srgba(ui, &mut custom, egui::color_picker::Alpha::OnlyBlend).changed() {
                     out = Some(custom);
@@ -676,7 +682,10 @@ impl App {
         // débordait de l'écran (Galaxy Tab en paysage).
         let w = if crate::layout::is_touch(ui.ctx()) { 340.0 } else { 252.0 };
         egui::Panel::right("props").resizable(false).exact_size(w).show(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+            // `both` : la zone ne prend jamais plus que la largeur du panneau. Avec
+            // `vertical`, un contenu trop large agrandissait le panneau, qu'egui
+            // décalait alors hors de l'écran (moitié gauche coupée sur tablette).
+            egui::ScrollArea::both().auto_shrink([false, true]).show(ui, |ui| {
                 ui.set_max_width(ui.available_width());
                 ui.add_space(6.0);
                 self.props_contents(ui);

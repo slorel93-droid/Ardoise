@@ -484,7 +484,7 @@ impl App {
     pub fn panels_visible(&self) -> (bool, bool, bool) {
         match self.rec_layout {
             Some(l) => (l.library, l.layers, true),
-            None => (self.show_library, self.show_layers, !self.selection.is_empty() || self.tool.is_drawing()),
+            None => (self.show_library, self.show_layers, self.show_props && (!self.selection.is_empty() || self.tool.is_drawing())),
         }
     }
     /// Barre d'enregistrement (compte à rebours, chrono, pause, arrêt), au-dessus de tout.

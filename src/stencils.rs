@@ -130,6 +130,21 @@ impl G {
     }
 }
 
+/// Corps de vanne : deux triangles tête-bêche (symbole normalisé).
+fn valve_body(g: &mut G, left: Tone, right: Tone) {
+    g.poly(left, &[(0.04, 0.24), (0.5, 0.5), (0.04, 0.76)]);
+    g.poly(right, &[(0.96, 0.24), (0.5, 0.5), (0.96, 0.76)]);
+}
+
+/// Hachures de sol (appuis, encastrements).
+fn hatch(g: &mut G, x0: f32, x1: f32, y0: f32, y1: f32) {
+    let n = 6;
+    for k in 0..n {
+        let x = x0 + (x1 - x0) * (k as f32 + 0.5) / n as f32;
+        g.line(&[(x, y0), (x - (y1 - y0) * 0.6, y1)]);
+    }
+}
+
 fn document_pts(x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<Pos2> {
     let mut v = vec![pos2(x0, y0), pos2(x1, y0)];
     let h = y1 - y0;
@@ -556,6 +571,239 @@ pub fn parts(kind: ShapeKind, size: Vec2) -> Vec<Part> {
             g.rrect(Tone::Fill, 0.2, 0.04, 0.8, 0.96, 0.1);
             g.part(pts(&[(0.56, 0.18), (0.36, 0.54), (0.5, 0.54), (0.43, 0.84), (0.66, 0.44), (0.52, 0.44), (0.6, 0.18)]), true, Tone::Ink, Tone::None, 1.0);
         }
+        // ------------------------------------------------ hydraulique (symboles type schéma P&ID)
+        Pump => {
+            g.line_w(&[(0.5, 0.08), (0.98, 0.08)], 1.4);
+            g.circle(Tone::Fill, 0.5, 0.5, 0.42);
+            g.poly(Tone::None, &[(0.34, 0.22), (0.82, 0.5), (0.34, 0.78)]);
+        }
+        GateValve => {
+            g.line(&[(0.5, 0.5), (0.5, 0.14)]);
+            g.line_w(&[(0.32, 0.14), (0.68, 0.14)], 1.6);
+            valve_body(&mut g, Tone::Fill, Tone::Fill);
+        }
+        CheckValve => {
+            valve_body(&mut g, Tone::Fill, Tone::Ink);
+            g.line(&[(0.5, 0.2), (0.5, 0.8)]);
+        }
+        BallValve => {
+            g.line(&[(0.5, 0.5), (0.5, 0.14)]);
+            g.line_w(&[(0.5, 0.14), (0.78, 0.14)], 1.6);
+            valve_body(&mut g, Tone::Fill, Tone::Fill);
+            g.circle(Tone::Ink, 0.5, 0.5, 0.1);
+        }
+        ThreeWayValve => {
+            g.poly(Tone::Fill, &[(0.04, 0.24), (0.5, 0.5), (0.04, 0.76)]);
+            g.poly(Tone::Fill, &[(0.96, 0.24), (0.5, 0.5), (0.96, 0.76)]);
+            g.poly(Tone::Fill, &[(0.26, 0.96), (0.5, 0.5), (0.74, 0.96)]);
+            g.line(&[(0.5, 0.5), (0.5, 0.12)]);
+            g.line_w(&[(0.34, 0.12), (0.66, 0.12)], 1.6);
+        }
+        ButterflyValve => {
+            g.line_w(&[(0.14, 0.2), (0.14, 0.8)], 1.6);
+            g.line_w(&[(0.86, 0.2), (0.86, 0.8)], 1.6);
+            g.line(&[(0.0, 0.5), (0.14, 0.5)]);
+            g.line(&[(0.86, 0.5), (1.0, 0.5)]);
+            g.ellipse(Tone::Fill, 0.5, 0.5, 0.1, 0.3);
+            g.line(&[(0.34, 0.78), (0.66, 0.22)]);
+        }
+        ReliefValve => {
+            g.poly(Tone::Fill, &[(0.28, 0.98), (0.72, 0.98), (0.5, 0.58)]);
+            g.poly(Tone::Fill, &[(0.98, 0.36), (0.98, 0.8), (0.5, 0.58)]);
+            g.line(&[(0.5, 0.58), (0.5, 0.48), (0.38, 0.42), (0.62, 0.34), (0.38, 0.26), (0.62, 0.18), (0.5, 0.12), (0.5, 0.04)]);
+        }
+        PressureReducer => {
+            valve_body(&mut g, Tone::Fill, Tone::Fill);
+            g.arrow((0.2, 0.88), (0.82, 0.1), Tone::Ink);
+        }
+        Tank => {
+            g.rrect(Tone::Fill, 0.16, 0.04, 0.84, 0.96, 0.3);
+            g.line(&[(0.2, 0.42), (0.8, 0.42)]);
+            for x in [0.32, 0.5, 0.68] {
+                g.line_w(&[(x - 0.05, 0.5), (x + 0.05, 0.5)], 0.8);
+            }
+        }
+        ExpansionVessel => {
+            g.line(&[(0.5, 0.86), (0.5, 1.0)]);
+            g.ellipse(Tone::Fill, 0.5, 0.46, 0.3, 0.4);
+            g.line(&[(0.2, 0.46), (0.8, 0.46)]);
+        }
+        HeatExchanger => {
+            g.circle(Tone::Fill, 0.5, 0.5, 0.42);
+            g.line_w(&[(0.0, 0.5), (0.24, 0.5), (0.34, 0.3), (0.46, 0.7), (0.56, 0.3), (0.66, 0.7), (0.76, 0.5), (1.0, 0.5)], 1.3);
+        }
+        Filter => {
+            g.poly(Tone::Fill, &[(0.5, 0.06), (0.94, 0.5), (0.5, 0.94), (0.06, 0.5)]);
+            for k in 0..5 {
+                let y = 0.16 + k as f32 * 0.16;
+                g.line_w(&[(0.5, y), (0.5, y + 0.08)], 1.2);
+            }
+        }
+        PressureGauge => {
+            g.line(&[(0.5, 0.8), (0.5, 1.0)]);
+            g.circle(Tone::Fill, 0.5, 0.44, 0.36);
+            g.line_w(&[(0.5, 0.44), (0.7, 0.24)], 1.6);
+            g.dot(Tone::Ink, 0.5, 0.44, 0.05);
+        }
+        FlowMeter => {
+            g.line(&[(0.0, 0.5), (0.08, 0.5)]);
+            g.line(&[(0.92, 0.5), (1.0, 0.5)]);
+            g.circle(Tone::Fill, 0.5, 0.5, 0.42);
+            g.arrow((0.24, 0.5), (0.78, 0.5), Tone::Ink);
+        }
+        Boiler => {
+            g.rect(Tone::Fill, 0.14, 0.04, 0.86, 0.96);
+            g.line(&[(0.3, 0.04), (0.3, 0.0)]);
+            g.line(&[(0.7, 0.04), (0.7, 0.0)]);
+            g.part(pts(&[(0.5, 0.42), (0.62, 0.62), (0.6, 0.78), (0.5, 0.84), (0.4, 0.78), (0.38, 0.62)]), true, Tone::Shade, Tone::Ink, 1.0);
+        }
+        Radiator => {
+            g.rect(Tone::Fill, 0.04, 0.18, 0.96, 0.82);
+            for k in 1..7 {
+                let x = 0.04 + k as f32 * 0.92 / 7.0;
+                g.line(&[(x, 0.26), (x, 0.74)]);
+            }
+        }
+        Pipe => {
+            g.rect(Tone::Fill, 0.0, 0.36, 1.0, 0.64);
+        }
+        PipeTee => {
+            g.poly(Tone::Fill, &[(0.0, 0.36), (1.0, 0.36), (1.0, 0.64), (0.64, 0.64), (0.64, 1.0), (0.36, 1.0), (0.36, 0.64), (0.0, 0.64)]);
+        }
+        PipeElbow => {
+            g.poly(Tone::Fill, &[(0.0, 0.36), (0.64, 0.36), (0.64, 1.0), (0.36, 1.0), (0.36, 0.64), (0.0, 0.64)]);
+        }
+        Compressor => {
+            g.circle(Tone::Fill, 0.5, 0.5, 0.42);
+            g.line(&[(0.22, 0.2), (0.8, 0.36)]);
+            g.line(&[(0.22, 0.8), (0.8, 0.64)]);
+        }
+        Fan => {
+            g.circle(Tone::Fill, 0.5, 0.5, 0.42);
+            for a in [0.0f32, 120.0, 240.0] {
+                let r = a.to_radians();
+                let p = |d: f32, da: f32| (0.5 + (r + da).cos() * d, 0.5 + (r + da).sin() * d);
+                g.poly(Tone::Shade, &[p(0.06, 0.0), p(0.34, -0.35), p(0.34, 0.25)]);
+            }
+            g.dot(Tone::Ink, 0.5, 0.5, 0.05);
+        }
+        Faucet => {
+            g.rect(Tone::Fill, 0.04, 0.34, 0.6, 0.56);
+            g.poly(Tone::Fill, &[(0.6, 0.34), (0.86, 0.34), (0.86, 0.8), (0.72, 0.8), (0.72, 0.56), (0.6, 0.56)]);
+            g.line_w(&[(0.32, 0.34), (0.32, 0.14)], 1.6);
+            g.line_w(&[(0.18, 0.14), (0.46, 0.14)], 1.8);
+            g.dot(Tone::Ink, 0.79, 0.92, 0.04);
+        }
+        Motor => {
+            g.circle(Tone::Fill, 0.5, 0.5, 0.42);
+            g.line_w(&[(0.32, 0.68), (0.32, 0.32), (0.5, 0.54), (0.68, 0.32), (0.68, 0.68)], 1.6);
+        }
+        // ------------------------------------------------ ingénierie (mécanique, électricité)
+        Spring => {
+            let mut v = vec![(0.0, 0.5), (0.12, 0.5)];
+            for k in 0..8 {
+                v.push((0.17 + k as f32 * 0.09, if k % 2 == 0 { 0.2 } else { 0.8 }));
+            }
+            v.push((0.88, 0.5));
+            v.push((1.0, 0.5));
+            g.line_w(&v, 1.4);
+        }
+        Bearing => {
+            g.circle(Tone::Fill, 0.5, 0.5, 0.46);
+            g.circle(Tone::White, 0.5, 0.5, 0.22);
+            for k in 0..10 {
+                let a = (k as f32 * 36.0).to_radians();
+                g.dot(Tone::Ink, 0.5 + a.cos() * 0.34, 0.5 + a.sin() * 0.34, 0.045);
+            }
+        }
+        Actuator => {
+            g.rect(Tone::Fill, 0.02, 0.28, 0.64, 0.72);
+            g.line_w(&[(0.36, 0.3), (0.36, 0.7)], 2.0);
+            g.rect(Tone::Shade, 0.36, 0.45, 0.98, 0.55);
+            g.line(&[(0.1, 0.72), (0.1, 0.86)]);
+            g.line(&[(0.56, 0.72), (0.56, 0.86)]);
+        }
+        PinSupport => {
+            g.poly(Tone::Fill, &[(0.5, 0.2), (0.8, 0.66), (0.2, 0.66)]);
+            g.circle(Tone::White, 0.5, 0.2, 0.06);
+            g.line_w(&[(0.08, 0.66), (0.92, 0.66)], 1.4);
+            hatch(&mut g, 0.08, 0.92, 0.66, 0.86);
+        }
+        FixedSupport => {
+            g.line_w(&[(0.42, 0.06), (0.42, 0.94)], 1.6);
+            for k in 0..7 {
+                let y = 0.1 + k as f32 * 0.13;
+                g.line(&[(0.42, y), (0.22, y + 0.12)]);
+            }
+            g.line_w(&[(0.42, 0.5), (0.96, 0.5)], 2.0);
+        }
+        Earth => {
+            g.line_w(&[(0.5, 0.04), (0.5, 0.5)], 1.4);
+            g.line_w(&[(0.14, 0.5), (0.86, 0.5)], 1.6);
+            g.line_w(&[(0.28, 0.66), (0.72, 0.66)], 1.6);
+            g.line_w(&[(0.42, 0.82), (0.58, 0.82)], 1.6);
+        }
+        Resistor => {
+            g.line(&[(0.0, 0.5), (0.2, 0.5)]);
+            g.rect(Tone::Fill, 0.2, 0.34, 0.8, 0.66);
+            g.line(&[(0.8, 0.5), (1.0, 0.5)]);
+        }
+        Capacitor => {
+            g.line(&[(0.0, 0.5), (0.42, 0.5)]);
+            g.line_w(&[(0.42, 0.16), (0.42, 0.84)], 2.0);
+            g.line_w(&[(0.58, 0.16), (0.58, 0.84)], 2.0);
+            g.line(&[(0.58, 0.5), (1.0, 0.5)]);
+        }
+        Battery => {
+            g.line(&[(0.0, 0.5), (0.36, 0.5)]);
+            g.line_w(&[(0.36, 0.14), (0.36, 0.86)], 1.6);
+            g.line_w(&[(0.5, 0.3), (0.5, 0.7)], 3.0);
+            g.line_w(&[(0.64, 0.14), (0.64, 0.86)], 1.6);
+            g.line_w(&[(0.78, 0.3), (0.78, 0.7)], 3.0);
+            g.line(&[(0.78, 0.5), (1.0, 0.5)]);
+        }
+        ElecSwitch => {
+            g.line(&[(0.0, 0.6), (0.26, 0.6)]);
+            g.dot(Tone::Ink, 0.26, 0.6, 0.04);
+            g.line_w(&[(0.26, 0.6), (0.7, 0.28)], 1.6);
+            g.dot(Tone::Ink, 0.74, 0.6, 0.04);
+            g.line(&[(0.74, 0.6), (1.0, 0.6)]);
+        }
+        Lamp => {
+            g.line(&[(0.0, 0.5), (0.14, 0.5)]);
+            g.line(&[(0.86, 0.5), (1.0, 0.5)]);
+            g.circle(Tone::Fill, 0.5, 0.5, 0.36);
+            g.line(&[(0.25, 0.25), (0.75, 0.75)]);
+            g.line(&[(0.75, 0.25), (0.25, 0.75)]);
+        }
+        Diode => {
+            g.line(&[(0.0, 0.5), (0.3, 0.5)]);
+            g.poly(Tone::Ink, &[(0.3, 0.2), (0.68, 0.5), (0.3, 0.8)]);
+            g.line_w(&[(0.68, 0.2), (0.68, 0.8)], 1.8);
+            g.line(&[(0.68, 0.5), (1.0, 0.5)]);
+        }
+        Sensor => {
+            g.line(&[(0.5, 0.78), (0.5, 1.0)]);
+            g.circle(Tone::Fill, 0.5, 0.44, 0.34);
+            g.line(&[(0.2, 0.44), (0.8, 0.44)]);
+            g.arc_line(0.5, 0.44, 0.16, 0.16, 200.0, 340.0, 1.2);
+        }
+        Transformer => {
+            g.line(&[(0.0, 0.5), (0.08, 0.5)]);
+            g.line(&[(0.92, 0.5), (1.0, 0.5)]);
+            g.circle(Tone::None, 0.36, 0.5, 0.28);
+            g.circle(Tone::None, 0.64, 0.5, 0.28);
+        }
+        Gearbox => {
+            g.rect(Tone::Fill, 0.12, 0.12, 0.88, 0.88);
+            g.circle(Tone::Light, 0.38, 0.4, 0.17);
+            g.circle(Tone::Light, 0.64, 0.64, 0.12);
+            g.line_w(&[(0.0, 0.4), (0.12, 0.4)], 2.0);
+            g.line_w(&[(0.88, 0.64), (1.0, 0.64)], 2.0);
+        }
+        IBeam => {
+            g.poly(Tone::Fill, &[(0.12, 0.04), (0.88, 0.04), (0.88, 0.16), (0.56, 0.16), (0.56, 0.84), (0.88, 0.84), (0.88, 0.96), (0.12, 0.96), (0.12, 0.84), (0.44, 0.84), (0.44, 0.16), (0.12, 0.16)]);
+        }
     }
     g.parts
 }
@@ -643,6 +891,45 @@ impl ShapeKind {
             Clock => "Horloge / NTP",
             Antenna => "Antenne",
             Ups => "Onduleur",
+            Pump => "Pompe",
+            GateValve => "Vanne",
+            CheckValve => "Clapet anti-retour",
+            BallValve => "Vanne à boisseau",
+            ThreeWayValve => "Vanne 3 voies",
+            ButterflyValve => "Vanne papillon",
+            ReliefValve => "Soupape de sécurité",
+            PressureReducer => "Réducteur de pression",
+            Tank => "Réservoir / cuve",
+            ExpansionVessel => "Vase d'expansion",
+            HeatExchanger => "Échangeur de chaleur",
+            Filter => "Filtre",
+            PressureGauge => "Manomètre",
+            FlowMeter => "Débitmètre / compteur",
+            Boiler => "Chaudière",
+            Radiator => "Radiateur",
+            Pipe => "Tuyau",
+            PipeTee => "Té",
+            PipeElbow => "Coude",
+            Compressor => "Compresseur",
+            Fan => "Ventilateur",
+            Faucet => "Robinet",
+            Motor => "Moteur",
+            Spring => "Ressort",
+            Bearing => "Roulement",
+            Actuator => "Vérin",
+            PinSupport => "Appui articulé",
+            FixedSupport => "Encastrement",
+            Earth => "Terre",
+            Resistor => "Résistance",
+            Capacitor => "Condensateur",
+            Battery => "Batterie",
+            ElecSwitch => "Interrupteur",
+            Lamp => "Lampe",
+            Diode => "Diode",
+            Sensor => "Capteur",
+            Transformer => "Transformateur",
+            Gearbox => "Réducteur / boîte",
+            IBeam => "Poutre IPN",
         }
     }
 
@@ -650,12 +937,17 @@ impl ShapeKind {
         LIBRARY[4].1.contains(&self)
     }
 
+    /// Symbole technique (hydraulique, ingénierie) : libellé dessous, taille d'icône.
+    pub fn is_tech(self) -> bool {
+        LIBRARY[5].1.contains(&self) || LIBRARY[6].1.contains(&self)
+    }
+
     pub fn label_pos(self) -> LabelPos {
         use ShapeKind::*;
         match self {
             Container | ClassBox => LabelPos::Top,
             Actor => LabelPos::Below,
-            k if k.is_it() => LabelPos::Below,
+            k if k.is_it() || k.is_tech() => LabelPos::Below,
             _ => LabelPos::Center,
         }
     }
@@ -672,6 +964,9 @@ impl ShapeKind {
                 Switch | Firewall | Mail => vec2(96.0, 72.0),
                 _ => vec2(72.0, 72.0),
             },
+            Pipe => vec2(140.0, 36.0),
+            GateValve | CheckValve | BallValve | ButterflyValve | PressureReducer | Resistor | Capacitor | Battery | ElecSwitch | Diode | Spring | Actuator => vec2(96.0, 60.0),
+            k if k.is_tech() => vec2(72.0, 72.0),
             Actor => vec2(44.0, 80.0),
             Container => vec2(360.0, 240.0),
             ClassBox => vec2(170.0, 130.0),
@@ -696,6 +991,10 @@ impl ShapeKind {
             User | Users => Color32::from_rgb(187, 222, 251),
             Cloud | NetCloud => Color32::from_rgb(227, 242, 253),
             k if k.is_it() => Color32::from_rgb(214, 230, 251),
+            Boiler => Color32::from_rgb(255, 224, 178),
+            Pipe | PipeTee | PipeElbow | Tank => Color32::from_rgb(207, 226, 243),
+            IBeam | PinSupport | Bearing | Gearbox => Color32::from_rgb(207, 216, 220),
+            k if k.is_tech() => Color32::WHITE,
             Terminator => Color32::from_rgb(220, 242, 222),
             Diamond => Color32::from_rgb(255, 244, 204),
             ArrowRight | ArrowLeft | ArrowUp | ArrowDown | ArrowDouble | Chevron => Color32::from_rgb(144, 202, 249),
@@ -707,7 +1006,7 @@ impl ShapeKind {
     }
 
     pub fn default_stroke(self) -> Color32 {
-        if self.is_it() {
+        if self.is_it() || self.is_tech() {
             Color32::from_rgb(38, 50, 72)
         } else {
             Color32::from_rgb(55, 65, 81)
@@ -723,6 +1022,8 @@ pub const LIBRARY: &[(&str, &[ShapeKind])] = {
         ("Flèches pleines", &[ArrowRight, ArrowLeft, ArrowUp, ArrowDown, ArrowDouble, Chevron]),
         ("UML", &[Actor, ClassBox, Package, Note, Container]),
         ("Réseau & informatique", &[Server, Tower, Rack, Desktop, Monitor, Laptop, Tablet, Smartphone, Printer, Firewall, Router, Switch, WifiAp, Internet, NetCloud, Database, Storage, User, Users, Lock, Key, Shield, Mail, FileDoc, Folder, Gear, Vm, Containers, LoadBalancer, Camera, DeskPhone, Building, Certificate, Warning, Terminal, Code, Chart, Clock, Antenna, Ups]),
+        ("Hydraulique", &[Pump, GateValve, CheckValve, BallValve, ThreeWayValve, ButterflyValve, ReliefValve, PressureReducer, Tank, ExpansionVessel, HeatExchanger, Filter, PressureGauge, FlowMeter, Boiler, Radiator, Pipe, PipeTee, PipeElbow, Compressor, Fan, Faucet, Motor]),
+        ("Ingénierie", &[Spring, Bearing, Actuator, PinSupport, FixedSupport, IBeam, Gearbox, Motor, Earth, Resistor, Capacitor, Battery, ElecSwitch, Lamp, Diode, Sensor, Transformer]),
     ]
 };
 

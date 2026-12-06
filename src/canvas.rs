@@ -69,8 +69,48 @@ pub fn paint_lines(painter: &Painter, lines: &str, px: f32, color: Color32, fx: 
 }
 
 /// Marge intérieure d'une note, en unités de l'ardoise.
-pub fn note_pad_w(r: Rect) -> f32 {
-    r.width().min(r.height()) * 0.065
+/// Papier d'une note selon sa forme (ombre comprise).
+fn paint_note_paper(painter: &Painter, sr: Rect, color: Color32, shape: NoteShape, shadow: &Shadow) {
+    let fold = color.linear_multiply(0.82);
+    match shape {
+        NoteShape::Square => {
+            painter.add(shadow.as_shape(sr, 3.0));
+            painter.rect_filled(sr, 3.0, color);
+            // petit coin plié
+            let c = (sr.width() * 0.08).min(18.0);
+            painter.add(Shape::convex_polygon(vec![sr.right_bottom() - vec2(c, 0.0), sr.right_bottom() - vec2(0.0, c), sr.right_bottom() - vec2(c, c)], fold, Stroke::NONE));
+        }
+        NoteShape::Rounded => {
+            let r = (sr.width().min(sr.height()) * 0.12) as u8;
+            painter.add(shadow.as_shape(sr, r));
+            painter.rect_filled(sr, r, color);
+        }
+        NoteShape::Circle => {
+            let rad = sr.width().min(sr.height()) / 2.0;
+            let c = Rect::from_center_size(sr.center(), vec2(rad * 2.0, rad * 2.0));
+            painter.add(shadow.as_shape(c, rad as u8));
+            painter.circle_filled(sr.center(), rad, color);
+        }
+        NoteShape::Bubble => {
+            // bulle de dialogue : la pointe dépasse sous la note, à gauche
+            let r = (sr.width().min(sr.height()) * 0.1) as u8;
+            painter.add(shadow.as_shape(sr, r));
+            painter.rect_filled(sr, r, color);
+            let w = sr.width();
+            let tail = vec![pos2(sr.left() + w * 0.16, sr.bottom() - 1.0), pos2(sr.left() + w * 0.34, sr.bottom() - 1.0), pos2(sr.left() + w * 0.1, sr.bottom() + w * 0.16)];
+            painter.add(Shape::convex_polygon(tail, color, Stroke::NONE));
+        }
+        NoteShape::Pinned => {
+            painter.add(shadow.as_shape(sr, 1.0));
+            painter.rect_filled(sr, 1.0, color);
+            // punaise rouge en haut au centre
+            let m = sr.width().min(sr.height());
+            let p = pos2(sr.center().x, sr.top() + m * 0.06);
+            painter.circle_filled(p + vec2(1.0, 2.0), m * 0.045, Color32::from_black_alpha(50));
+            painter.circle_filled(p, m * 0.045, Color32::from_rgb(211, 47, 47));
+            painter.circle_filled(p - vec2(m * 0.012, m * 0.012), m * 0.015, Color32::from_rgb(255, 160, 160));
+        }
+    }
 }
 
 pub fn qsize(px: f32) -> f32 {
@@ -1408,7 +1448,7 @@ impl App {
         let font = FontId::new(fs, family);
         let pad = match item.kind {
             Kind::Text { .. } => 4.0 * z,
-            Kind::Note { .. } => note_pad_w(item.rect) * z,
+            Kind::Note { shape, .. } => shape.pad(item.rect) * z,
             _ => 8.0 * z,
         };
         let styled = matches!(item.kind, Kind::Text { .. } | Kind::Note { .. });
@@ -1467,7 +1507,7 @@ impl App {
                 };
                 if let (Some(t), Some(fx)) = (t, it.kind.text_fx()) {
                     let size = fs_world;
-                    let pad_w = if matches!(it.kind, Kind::Note { .. }) { note_pad_w(it.rect) } else { 4.0 };
+                    let pad_w = if let Kind::Note { shape, .. } = it.kind { shape.pad(it.rect) } else { 4.0 };
                     let (_, h_ref) = stable_lines(ui.painter(), t, size, fx, it.rect.width() - 2.0 * pad_w);
                     let h = h_ref.max(fs_world * 1.2) + 2.0 * pad_w;
                     if let Some(it) = self.item_mut(id) {
@@ -1595,23 +1635,15 @@ impl App {
                     }
                     paint_lines(painter, &lines, qsize(px), self.ink(*color), fx, sr.shrink(pad));
                 }
-                Kind::Note { text, size, color, .. } => {
+                Kind::Note { text, size, color, shape, .. } => {
                     let fx = it.kind.text_fx().unwrap_or_default();
-                    painter.add(shadow.as_shape(sr, 3.0));
-                    painter.rect_filled(sr, 3.0, *color);
-                    // petit coin plié
-                    let c = (sr.width() * 0.08).min(18.0);
-                    painter.add(Shape::convex_polygon(
-                        vec![sr.right_bottom() - vec2(c, 0.0), sr.right_bottom() - vec2(0.0, c), sr.right_bottom() - vec2(c, c)],
-                        color.linear_multiply(0.82),
-                        Stroke::NONE,
-                    ));
+                    paint_note_paper(painter, sr, *color, *shape, &shadow);
                     if editing {
                         continue;
                     }
                     if !text.is_empty() {
                         // retours à la ligne et hauteur calculés à 100 % : indépendants du zoom
-                        let pad_w = note_pad_w(it.rect);
+                        let pad_w = shape.pad(it.rect);
                         let (lines, h_ref) = stable_lines(painter, text, *size, fx, it.rect.width() - 2.0 * pad_w);
                         let h = h_ref + 2.0 * pad_w;
                         if h > it.rect.width() && (h - it.rect.height()).abs() > 0.01 && h > it.rect.height() {

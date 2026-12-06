@@ -42,6 +42,7 @@ pub struct Style {
     pub width: f32,
     pub font_size: f32,
     pub note_color: Color32,
+    pub note_shape: NoteShape,
     pub dashed: bool,
     pub start: Head,
     pub end: Head,
@@ -57,6 +58,7 @@ impl Default for Style {
             width: 3.0,
             font_size: 20.0,
             note_color: NOTE_COLORS[0],
+            note_shape: NoteShape::Square,
             dashed: false,
             start: Head::None,
             end: Head::Arrow,
@@ -346,6 +348,10 @@ pub struct App {
     pub insert_anchor: Option<Pos2>,
     pub table_cursor: Option<(u64, usize, usize)>,
     pub show_library: bool,
+    /// Barre d'outils de gauche affichée (F3).
+    pub show_toolbar: bool,
+    /// Panneau des propriétés affiché (F4).
+    pub show_props: bool,
     /// Mode tactile : commandes de 44 px, poignées agrandies (voir layout.rs).
     pub touch_mode: bool,
     /// Le mode tactile a déjà été proposé automatiquement (premier contact tactile).
@@ -450,6 +456,8 @@ impl App {
             insert_anchor: None,
             table_cursor: None,
             show_library: true,
+            show_toolbar: true,
+            show_props: true,
             touch_mode: crate::layout::touch_default(),
             touch_auto_done: false,
             form: crate::layout::FormFactor::Desktop,
@@ -731,7 +739,7 @@ impl App {
         let rect = Rect::from_center_size(world, vec2(s, s));
         let id = self.push_item(
             rect,
-            Kind::Note { text: String::new(), size: 18.0 / self.zoom, color: self.style.note_color, bold: false, italic: false, underline: false, strike: false, align: 0 },
+            Kind::Note { text: String::new(), size: 18.0 / self.zoom, color: self.style.note_color, shape: self.style.note_shape, bold: false, italic: false, underline: false, strike: false, align: 0 },
         );
         self.start_edit(id);
         id
@@ -1445,6 +1453,8 @@ impl App {
                 self.show_minimap = v["minimap"].as_bool().unwrap_or(true);
                 self.show_layers = v["layers"].as_bool().unwrap_or(false);
                 self.show_library = v["library"].as_bool().unwrap_or(true);
+                self.show_toolbar = v["toolbar"].as_bool().unwrap_or(true);
+                self.show_props = v["props"].as_bool().unwrap_or(true);
                 self.touch_mode = v["touch"].as_bool().unwrap_or(crate::layout::touch_default());
                 self.touch_auto_done = v["touch_auto"].as_bool().unwrap_or(false);
                 self.recent = v["recent"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
@@ -1461,7 +1471,7 @@ impl App {
     }
 
     pub fn save_settings(&self) {
-        let v = serde_json::json!({ "dark": self.dark, "grid": self.show_grid, "minimap": self.show_minimap, "layers": self.show_layers, "library": self.show_library, "touch": self.touch_mode, "touch_auto": self.touch_auto_done, "recent": self.recent });
+        let v = serde_json::json!({ "dark": self.dark, "grid": self.show_grid, "minimap": self.show_minimap, "layers": self.show_layers, "library": self.show_library, "toolbar": self.show_toolbar, "props": self.show_props, "touch": self.touch_mode, "touch_auto": self.touch_auto_done, "recent": self.recent });
         let _ = std::fs::write(Self::settings_path(), v.to_string());
     }
 
@@ -1471,6 +1481,12 @@ impl App {
         self.recent.insert(0, s);
         self.recent.truncate(20);
         self.save_settings();
+    }
+
+    /// Plein écran sur l'écran où se trouve la fenêtre (les autres écrans restent libres).
+    pub fn toggle_fullscreen(&self) {
+        let on = self.ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!on));
     }
 
     pub fn apply_theme(&self) {

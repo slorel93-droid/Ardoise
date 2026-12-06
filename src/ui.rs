@@ -89,7 +89,9 @@ impl eframe::App for App {
         if !self.export_hide_ui {
             self.top_bar(ui);
             self.tab_bar(ui);
-            self.tool_bar(ui);
+            if self.show_toolbar {
+                self.tool_bar(ui);
+            }
             if layers {
                 self.layers_panel(ui);
             }
@@ -98,8 +100,10 @@ impl eframe::App for App {
                     self.library_panel(ui);
                 }
                 // Toujours affiché sur ordinateur : l'ardoise ne change plus de largeur
-                // à chaque sélection.
-                self.props_panel(ui);
+                // à chaque sélection. F4 le masque.
+                if self.show_props {
+                    self.props_panel(ui);
+                }
             }
         }
         if self.render.is_none() {
@@ -118,6 +122,7 @@ impl eframe::App for App {
                     self.props_overlay(&ctx);
                 }
             }
+            self.panels_restore_buttons(&ctx);
             self.zoom_widget(&ctx);
             if self.show_minimap {
                 self.minimap(&ctx);
@@ -364,7 +369,18 @@ impl App {
                     }
                 });
                 ui.menu_button("Affichage", |ui| {
-                    ui.set_min_width(240.0);
+                    ui.set_min_width(260.0);
+                    if ui.add(Button::new("Plein écran").shortcut_text("F11")).on_hover_text("Remplit l'écran où se trouve la fenêtre").clicked() {
+                        self.toggle_fullscreen();
+                        ui.close();
+                    }
+                    if ui.add(egui::Checkbox::new(&mut self.show_toolbar, "Barre d'outils  (F3)")).changed() {
+                        self.save_settings();
+                    }
+                    if ui.add(egui::Checkbox::new(&mut self.show_props, "Panneau des propriétés  (F4)")).changed() {
+                        self.save_settings();
+                    }
+                    ui.separator();
                     item(ui, "Tout afficher", "Ctrl+1", Action::ZoomFit, &mut a);
                     item(ui, "Zoom 100 %", "Ctrl+0", Action::Zoom100, &mut a);
                     item(ui, "Zoom avant", "Ctrl++", Action::ZoomIn, &mut a);
@@ -765,6 +781,50 @@ impl App {
         ctx.request_repaint();
     }
 
+    /// Barre d'outils ou propriétés masquées : un petit bouton sur le bord de l'ardoise
+    /// les fait revenir (indispensable au doigt, sans clavier). En plein écran, un
+    /// bouton permet aussi d'en sortir.
+    fn panels_restore_buttons(&mut self, ctx: &Context) {
+        let t = crate::layout::target(ctx, 28.0);
+        let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        if !self.show_toolbar {
+            egui::Area::new(egui::Id::new("restore_toolbar"))
+                .fixed_pos(self.canvas.left_top() + vec2(8.0, 8.0))
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    if ui.add(Button::new(RichText::new("☰").size(16.0)).min_size(vec2(t, t))).on_hover_text("Afficher la barre d'outils (F3)").clicked() {
+                        self.show_toolbar = true;
+                        self.save_settings();
+                    }
+                });
+        }
+        if fullscreen {
+            egui::Area::new(egui::Id::new("exit_fullscreen"))
+                .fixed_pos(self.canvas.center_top() + vec2(0.0, 8.0))
+                .pivot(Align2::CENTER_TOP)
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    if ui.add(Button::new("Quitter le plein écran").min_size(vec2(0.0, t))).on_hover_text("F11").clicked() {
+                        self.toggle_fullscreen();
+                    }
+                });
+        }
+        let props_hidden = !self.show_props;
+        if props_hidden {
+            let pos = if self.form == crate::layout::FormFactor::Phone { self.canvas.right_top() + vec2(-8.0, 8.0 + t + 16.0) } else { self.canvas.right_top() + vec2(-8.0, 8.0) };
+            egui::Area::new(egui::Id::new("restore_props"))
+                .fixed_pos(pos)
+                .pivot(Align2::RIGHT_TOP)
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    if ui.add(Button::new("Propriétés").min_size(vec2(0.0, t))).on_hover_text("Afficher le panneau des propriétés (F4)").clicked() {
+                        self.show_props = true;
+                        self.save_settings();
+                    }
+                });
+        }
+    }
+
     /// Format de la fenêtre et passage automatique en mode tactile au premier toucher.
     fn update_form_factor(&mut self, ctx: &Context) {
         let form = crate::layout::FormFactor::of(ctx);
@@ -827,6 +887,17 @@ impl App {
         ui.add_space(6.0);
         match self.tool {
             Tool::Note => {
+                ui.label("Forme de la note");
+                ui.horizontal_wrapped(|ui| {
+                    for ns in NoteShape::ALL {
+                        let t = crate::layout::target(ui.ctx(), 30.0);
+                        let resp = ui.add_sized([t + 8.0, t], Button::selectable(self.style.note_shape == ns, "")).on_hover_text(ns.label());
+                        paint_note_shape_icon(ui.painter(), resp.rect.shrink(6.0), ns, ui.visuals().text_color());
+                        if resp.clicked() {
+                            self.style.note_shape = ns;
+                        }
+                    }
+                });
                 ui.label("Couleur de la note");
                 if let Some(c) = self.color_row(ui, self.style.note_color, &NOTE_COLORS, false, "tn") {
                     self.style.note_color = c;
@@ -926,7 +997,20 @@ impl App {
                     let _ = bold;
                     self.text_style_ui(ui, false);
                 }
-                Kind::Note { color, size, .. } => {
+                Kind::Note { color, size, shape, .. } => {
+                    ui.label("Forme");
+                    let cur = *shape;
+                    ui.horizontal_wrapped(|ui| {
+                        for ns in NoteShape::ALL {
+                            let t = crate::layout::target(ui.ctx(), 30.0);
+                            let resp = ui.add_sized([t + 8.0, t], Button::selectable(cur == ns, "")).on_hover_text(ns.label());
+                            paint_note_shape_icon(ui.painter(), resp.rect.shrink(6.0), ns, ui.visuals().text_color());
+                            if resp.clicked() {
+                                self.style.note_shape = ns;
+                                self.apply("note_shape", |i| if let Kind::Note { shape, .. } = &mut i.kind { *shape = ns });
+                            }
+                        }
+                    });
                     ui.label("Couleur");
                     if let Some(c) = self.color_row(ui, *color, &NOTE_COLORS, false, "n") {
                         self.style.note_color = c;
@@ -1542,6 +1626,9 @@ impl App {
                         ("Espace + glisser", "Se déplacer"),
                         ("Ctrl+1  /  Ctrl+0", "Tout afficher / zoom 100 %"),
                         ("Mini-carte", "Cliquez ou glissez pour naviguer"),
+                        ("F11", "Plein écran (sur l'écran de la fenêtre)"),
+                        ("F3  /  F4", "Afficher / masquer la barre d'outils / les propriétés"),
+                        ("Deux doigts", "Pincer pour zoomer, glisser pour se déplacer ; appui long = menu"),
                     ]),
                     ("Ajouter", &[
                         ("Ctrl+V", "Coller image, texte, lien, fichiers copiés depuis l'explorateur"),
@@ -1607,6 +1694,25 @@ impl App {
     fn keyboard(&mut self, ctx: &Context) {
         if ctx.input(|i| i.key_pressed(Key::F1)) {
             self.show_help = !self.show_help;
+        }
+        // affichage : plein écran, barre d'outils, propriétés
+        let (f11, f3, f4) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::NONE, Key::F11),
+                i.consume_key(Modifiers::NONE, Key::F3),
+                i.consume_key(Modifiers::NONE, Key::F4),
+            )
+        });
+        if f11 {
+            self.toggle_fullscreen();
+        }
+        if f3 {
+            self.show_toolbar = !self.show_toolbar;
+            self.save_settings();
+        }
+        if f4 {
+            self.show_props = !self.show_props;
+            self.save_settings();
         }
         // onglets et calques : actifs même pendant la saisie d'un texte
         let mut tab_acts = Vec::new();
@@ -1976,6 +2082,35 @@ fn paint_tool_icon(p: &egui::Painter, r: egui::Rect, tool: Tool, col: Color32) {
             let b = r.right_top() + vec2(-4.0, 4.0);
             p.line_segment([a, b], Stroke::new(7.0, Color32::from_rgba_unmultiplied(255, 214, 0, 170)));
             p.line_segment([a + vec2(2.0, 2.0), b + vec2(2.0, 2.0)], Stroke::new(1.2, col));
+        }
+    }
+}
+
+/// Petite icône de la forme d'une note (sélecteur du panneau Propriétés).
+fn paint_note_shape_icon(p: &egui::Painter, r: egui::Rect, shape: NoteShape, col: Color32) {
+    let st = Stroke::new(1.3, col);
+    let sq = egui::Rect::from_center_size(r.center(), egui::Vec2::splat(r.height().min(r.width())));
+    match shape {
+        NoteShape::Square => {
+            p.rect_stroke(sq, 1.0, st, StrokeKind::Inside);
+            let c = sq.width() * 0.3;
+            p.line_segment([sq.right_bottom() - vec2(c, 0.0), sq.right_bottom() - vec2(0.0, c)], st);
+        }
+        NoteShape::Rounded => {
+            p.rect_stroke(sq, sq.width() * 0.25, st, StrokeKind::Inside);
+        }
+        NoteShape::Circle => {
+            p.circle_stroke(sq.center(), sq.width() / 2.0 - 0.7, st);
+        }
+        NoteShape::Bubble => {
+            let b = egui::Rect::from_min_max(sq.min, pos2(sq.max.x, sq.max.y - sq.height() * 0.25));
+            p.rect_stroke(b, 2.0, st, StrokeKind::Inside);
+            p.line_segment([pos2(b.left() + b.width() * 0.2, b.bottom()), pos2(b.left() + b.width() * 0.1, sq.bottom())], st);
+            p.line_segment([pos2(b.left() + b.width() * 0.1, sq.bottom()), pos2(b.left() + b.width() * 0.42, b.bottom())], st);
+        }
+        NoteShape::Pinned => {
+            p.rect_stroke(sq, 0.0, st, StrokeKind::Inside);
+            p.circle_filled(pos2(sq.center().x, sq.top() + 1.5), 2.6, Color32::from_rgb(211, 47, 47));
         }
     }
 }

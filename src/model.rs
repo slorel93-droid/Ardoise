@@ -22,6 +22,50 @@ pub enum ShapeKind {
     WifiAp, Internet, NetCloud, Database, Storage, User, Users, Lock, Key, Shield, Mail, FileDoc, Folder,
     Gear, Vm, Containers, LoadBalancer, Camera, DeskPhone, Building, Certificate, Warning, Terminal, Code,
     Chart, Clock, Antenna, Ups,
+    // hydraulique (ajoutées en fin d'énumération : les fichiers existants restent lisibles)
+    Pump, GateValve, CheckValve, BallValve, ThreeWayValve, ButterflyValve, ReliefValve, PressureReducer,
+    Tank, ExpansionVessel, HeatExchanger, Filter, PressureGauge, FlowMeter, Boiler, Radiator, Pipe, PipeTee,
+    PipeElbow, Compressor, Fan, Faucet, Motor,
+    // ingénierie
+    Spring, Bearing, Actuator, PinSupport, FixedSupport, Earth, Resistor, Capacitor, Battery, ElecSwitch,
+    Lamp, Diode, Sensor, Transformer, Gearbox, IBeam,
+}
+
+/// Forme d'une note autocollante.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum NoteShape {
+    /// Carré avec coin plié (forme historique)
+    #[default]
+    Square,
+    Rounded,
+    Circle,
+    Bubble,
+    Pinned,
+}
+
+impl NoteShape {
+    pub const ALL: [NoteShape; 5] = [NoteShape::Square, NoteShape::Rounded, NoteShape::Circle, NoteShape::Bubble, NoteShape::Pinned];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            NoteShape::Square => "Carrée",
+            NoteShape::Rounded => "Arrondie",
+            NoteShape::Circle => "Ronde",
+            NoteShape::Bubble => "Bulle",
+            NoteShape::Pinned => "Punaise",
+        }
+    }
+
+    /// Marge intérieure du texte (unités ardoise) : plus grande dans un rond,
+    /// pour que le texte reste dans le cercle.
+    pub fn pad(self, r: Rect) -> f32 {
+        let m = r.width().min(r.height());
+        match self {
+            NoteShape::Circle => m * 0.16,
+            NoteShape::Pinned => m * 0.09,
+            _ => m * 0.065,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -86,6 +130,9 @@ pub enum Kind {
         text: String,
         size: f32,
         color: Color32,
+        /// Forme du papier (carré, arrondi, rond, bulle, punaise). Absent des anciens fichiers.
+        #[serde(default)]
+        shape: NoteShape,
         #[serde(default)]
         bold: bool,
         #[serde(default)]

@@ -82,26 +82,42 @@ impl eframe::App for App {
             return;
         }
 
+        self.update_form_factor(&ctx);
+        // pendant l'enregistrement de l'ardoise, les panneaux restent figés (et ancrés)
+        let docked = self.form.docked_panels() || self.rec_layout.is_some();
+        let (lib, layers, props) = self.panels_visible();
         if !self.export_hide_ui {
             self.top_bar(ui);
             self.tab_bar(ui);
             self.tool_bar(ui);
-            // pendant l'enregistrement de l'ardoise, les panneaux restent figés
-            let (lib, layers, props) = self.panels_visible();
-            if lib {
-                self.library_panel(ui);
-            }
             if layers {
                 self.layers_panel(ui);
             }
-            if props {
+            if docked {
+                if lib {
+                    self.library_panel(ui);
+                }
+                // Toujours affiché sur ordinateur : l'ardoise ne change plus de largeur
+                // à chaque sélection.
                 self.props_panel(ui);
             }
+        }
+        if self.render.is_none() {
+            self.touch_gestures(&ctx);
         }
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
             self.canvas_ui(ui);
         });
         if !self.export_hide_ui {
+            if !docked {
+                // tablette / téléphone : panneaux flottants au-dessus de l'ardoise
+                if lib {
+                    self.library_overlay(&ctx);
+                }
+                if props {
+                    self.props_overlay(&ctx);
+                }
+            }
             self.zoom_widget(&ctx);
             if self.show_minimap {
                 self.minimap(&ctx);
@@ -144,7 +160,8 @@ impl eframe::App for App {
 }
 
 fn swatch(ui: &mut Ui, color: Color32, selected: bool, display: Color32) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+    let side = if crate::layout::is_touch(ui.ctx()) { 34.0 } else { 20.0 };
+    let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click());
     let p = ui.painter();
     if color.a() == 0 {
         p.rect_filled(rect.shrink(2.0), 4.0, Color32::WHITE);
@@ -170,7 +187,8 @@ impl App {
     fn color_row(&self, ui: &mut Ui, current: Color32, colors: &[Color32], allow_none: bool, id: &str) -> Option<Color32> {
         let mut out = None;
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
+            let gap = if crate::layout::is_touch(ui.ctx()) { 6.0 } else { 3.0 };
+            ui.spacing_mut().item_spacing = vec2(gap, gap);
             if allow_none && swatch(ui, Color32::TRANSPARENT, current.a() == 0, Color32::TRANSPARENT) {
                 out = Some(Color32::TRANSPARENT);
             }
@@ -238,7 +256,8 @@ impl App {
         });
         ui.horizontal(|ui| {
             for (a, tip) in [(0u8, "Aligner à gauche"), (1, "Centrer"), (2, "Aligner à droite")] {
-                let resp = ui.add_sized([26.0, 24.0], Button::selectable(fx.align == a, "")).on_hover_text(tip);
+                let t = crate::layout::target(ui.ctx(), 26.0);
+                let resp = ui.add_sized([t, crate::layout::target(ui.ctx(), 24.0)], Button::selectable(fx.align == a, "")).on_hover_text(tip);
                 let r = resp.rect.shrink2(vec2(6.0, 6.0));
                 let col = ui.visuals().widgets.inactive.fg_stroke.color;
                 for (n, w) in [(0, 1.0), (1, 0.6), (2, 1.0), (3, 0.6)] {
@@ -363,6 +382,11 @@ impl App {
                         a.push(Action::ToggleLayers);
                     }
                     ui.checkbox(&mut self.snap_guides, "Repères d'alignement magnétiques");
+                    if ui.checkbox(&mut self.touch_mode, "Mode tactile (grandes commandes)").on_hover_text("Commandes de 44 px, poignées agrandies : pour un écran tactile ou une tablette").changed() {
+                        self.touch_auto_done = true;
+                        self.apply_theme();
+                        self.save_settings();
+                    }
                     if ui.checkbox(&mut self.dark, "Thème sombre").changed() {
                         self.apply_theme();
                         self.save_settings();
@@ -373,11 +397,15 @@ impl App {
                         self.show_help = true;
                         ui.close();
                     }
-                    ui.label(RichText::new("Ardoise 1.1").weak());
+                    ui.label(RichText::new(concat!("Ardoise ", env!("CARGO_PKG_VERSION"))).weak());
                 });
                 self.actions.extend(a);
 
+                // téléphone : seuls annuler / rétablir / enregistrer restent dans la barre
+                // (thème, aide et impression sont dans les menus), sinon tout se chevauche
+                let compact = self.form == crate::layout::FormFactor::Phone;
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if !compact {
                     if ui.button(if self.dark { "☀" } else { "🌙" }).on_hover_text("Basculer clair / sombre").clicked() {
                         self.dark = !self.dark;
                         self.apply_theme();
@@ -387,6 +415,7 @@ impl App {
                         self.show_help = !self.show_help;
                     }
                     ui.separator();
+                    }
                     if ui.add_enabled(!self.redo.is_empty(), Button::new("↪")).on_hover_text("Rétablir (Ctrl+Y)").clicked() {
                         self.actions.push(Action::Redo);
                     }
@@ -396,7 +425,7 @@ impl App {
                     if ui.button("💾").on_hover_text("Enregistrer (Ctrl+S)").clicked() {
                         self.actions.push(Action::Save);
                     }
-                    if ui.button("🖶").on_hover_text("Imprimer (Ctrl+P)").clicked() {
+                    if !compact && ui.button("🖶").on_hover_text("Imprimer (Ctrl+P)").clicked() {
                         self.actions.push(Action::Print);
                     }
                 });
@@ -407,7 +436,12 @@ impl App {
     // ------------------------------------------------------------ outils
 
     fn tool_bar(&mut self, ui: &mut Ui) {
-        egui::Panel::left("tools").resizable(false).exact_size(54.0).show(ui, |ui| {
+        let touch = crate::layout::is_touch(ui.ctx());
+        // bw × bh : taille d'un bouton de la barre (44 px au doigt)
+        let (bw, bh) = if touch { (44.0f32, 44.0f32) } else { (40.0f32, 34.0f32) };
+        egui::Panel::left("tools").resizable(false).exact_size(bw + 14.0).show(ui, |ui| {
+            // la barre défile quand la fenêtre est trop basse (sinon les derniers outils disparaissent)
+            egui::ScrollArea::vertical().id_salt("tools_scroll").show(ui, |ui| {
             ui.add_space(6.0);
             ui.vertical_centered(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
@@ -428,9 +462,9 @@ impl App {
                 ];
                 for (t, tip) in tools {
                     let sel = self.tool == t;
-                    let resp = ui.add_sized([40.0, 34.0], Button::selectable(sel, "")).on_hover_text(tip);
+                    let resp = ui.add_sized([bw, bh], Button::selectable(sel, "")).on_hover_text(tip);
                     let col = if sel { ui.visuals().selection.stroke.color } else { ui.visuals().widgets.inactive.fg_stroke.color };
-                    paint_tool_icon(ui.painter(), resp.rect.shrink2(vec2(10.0, 7.0)), t, col);
+                    paint_tool_icon(ui.painter(), resp.rect.shrink2(vec2((bw - 20.0) / 2.0, (bh - 20.0) / 2.0)), t, col);
                     if resp.clicked() {
                         self.stop_edit();
                         self.tool = t;
@@ -439,9 +473,9 @@ impl App {
                 ui.separator();
                 let col = ui.visuals().widgets.inactive.fg_stroke.color;
                 // bibliothèque
-                let resp = ui.add_sized([40.0, 34.0], Button::selectable(self.show_library, "")).on_hover_text("Bibliothèque de formes (I)\nOrganigramme, réseau & informatique, UML, pictogrammes…");
+                let resp = ui.add_sized([bw, bh], Button::selectable(self.show_library, "")).on_hover_text("Bibliothèque de formes (I)\nOrganigramme, réseau & informatique, UML, pictogrammes…");
                 {
-                    let r = resp.rect.shrink2(vec2(10.0, 7.0));
+                    let r = egui::Rect::from_center_size(resp.rect.center(), vec2(20.0, 20.0));
                     let p = ui.painter();
                     let c = if self.show_library { ui.visuals().selection.stroke.color } else { col };
                     p.rect_stroke(egui::Rect::from_min_size(r.min, vec2(9.0, 9.0)), 1.0, Stroke::new(1.5, c), StrokeKind::Middle);
@@ -450,52 +484,44 @@ impl App {
                 }
                 if resp.clicked() {
                     self.show_library = !self.show_library;
-                }
-                let inserts: [(&str, &str, Action); 4] = [
-                    ("🖼", "Insérer une image\nou Ctrl+V / glisser-déposer", Action::InsertImage),
-                    ("📷", "Capture d'écran (F8)\nPhotographie tous les écrans, tracez la zone : elle est insérée automatiquement\nMode « Texte » : extrait le texte de la zone\nMode « Vidéo » : filme la zone en MP4 avec votre voix", Action::ScreenCapture),
-                    ("📎", "Insérer un fichier ou un PDF\nou glisser-déposer", Action::InsertFile),
-                    ("🔗", "Insérer un lien web (Ctrl+K)", Action::InsertLink),
-                ];
-                for (icon, tip, act) in inserts {
-                    let is_shot = matches!(act, Action::ScreenCapture);
-                    if ui.add_sized([40.0, 34.0], Button::new(RichText::new(icon).size(18.0))).on_hover_text(tip).clicked() {
-                        self.actions.push(act);
+                    // tablette / téléphone : on replie les propriétés pour laisser voir l'ardoise
+                    if self.show_library && !self.form.docked_panels() {
+                        self.props_collapsed = true;
                     }
-                    if is_shot {
-                        // ⏺ filmer l'ardoise (devient ■ pendant l'enregistrement)
-                        let rec = matches!(self.rec, crate::shot::RecState::Recording { board: true, .. });
-                        let tip = if rec {
-                            "Arrêter l'enregistrement (F9)"
-                        } else {
-                            "Filmer l'ardoise en vidéo (F9)\nFilme la zone de dessin avec votre voix : dessinez, utilisez le laser (K), expliquez.\nF9 à nouveau pour arrêter. La vidéo MP4 va dans Vidéos\\Ardoise."
-                        };
-                        let resp = ui.add_sized([40.0, 34.0], Button::selectable(rec, "")).on_hover_text(tip);
-                        let c = resp.rect.center();
-                        let red = Color32::from_rgb(220, 38, 38);
-                        if rec {
-                            ui.painter().rect_filled(egui::Rect::from_center_size(c, vec2(11.0, 11.0)), 2.0, red);
-                        } else {
-                            ui.painter().circle_stroke(c, 8.5, Stroke::new(1.5, col));
-                            ui.painter().circle_filled(c, 5.0, red);
+                    self.save_settings();
+                }
+                // Insérer : un seul bouton « + » avec des libellés en clair (image, capture,
+                // vidéo, fichier, lien, tableau) au lieu de six icônes difficiles à distinguer.
+                let resp = ui.add_sized([bw, bh], Button::new(RichText::new("+").size(24.0))).on_hover_text("Insérer : image, capture, vidéo, fichier, lien, tableau…");
+                egui::Popup::menu(&resp).align(egui::RectAlign::RIGHT_START).show(|ui| {
+                    ui.set_min_width(250.0);
+                    let mut item = |ui: &mut Ui, label: &str, sc: &str, act: Action| {
+                        if ui.add(Button::new(label).shortcut_text(sc)).clicked() {
+                            self.actions.push(act);
+                            ui.close();
                         }
-                        if resp.clicked() {
-                            self.actions.push(Action::RecordBoard);
-                        }
+                    };
+                    item(ui, "🖼  Image…", "Ctrl+V", Action::InsertImage);
+                    item(ui, "📷  Capture d'écran", "F8", Action::ScreenCapture);
+                    item(ui, "⏺  Filmer l'ardoise (vidéo)", "F9", Action::RecordBoard);
+                    item(ui, "📎  Fichier ou PDF…", "", Action::InsertFile);
+                    item(ui, "🔗  Lien web…", "Ctrl+K", Action::InsertLink);
+                    item(ui, "▦  Tableau", "", Action::InsertTable);
+                    item(ui, "📊  Tableau depuis Excel / CSV…", "", Action::ImportTable);
+                    ui.separator();
+                    ui.label(RichText::new("Astuce : collez (Ctrl+V) ou glissez-déposez images, fichiers et cellules Excel directement sur l'ardoise.").weak().small());
+                });
+                // pendant l'enregistrement de l'ardoise : bouton ■ toujours visible pour arrêter
+                if matches!(self.rec, crate::shot::RecState::Recording { board: true, .. }) {
+                    let resp = ui.add_sized([bw, bh], Button::selectable(true, "")).on_hover_text("Arrêter l'enregistrement (F9)");
+                    let c = resp.rect.center();
+                    ui.painter().rect_filled(egui::Rect::from_center_size(c, vec2(11.0, 11.0)), 2.0, Color32::from_rgb(220, 38, 38));
+                    if resp.clicked() {
+                        self.actions.push(Action::RecordBoard);
                     }
                 }
-                let resp = ui.add_sized([40.0, 34.0], Button::new("")).on_hover_text("Insérer un tableau\nAstuce : collez directement des cellules copiées depuis Excel (Ctrl+V)");
-                {
-                    let r = egui::Rect::from_center_size(resp.rect.center(), vec2(19.0, 15.0));
-                    let p = ui.painter();
-                    p.rect_stroke(r, 1.0, Stroke::new(1.5, col), StrokeKind::Middle);
-                    p.rect_filled(egui::Rect::from_min_max(r.min, pos2(r.max.x, r.min.y + 4.0)), 1.0, col);
-                    p.line_segment([pos2(r.min.x, r.center().y + 2.0), pos2(r.max.x, r.center().y + 2.0)], Stroke::new(1.0, col));
-                    p.line_segment([pos2(r.center().x, r.min.y), pos2(r.center().x, r.max.y)], Stroke::new(1.0, col));
-                }
-                if resp.clicked() {
-                    self.actions.push(Action::InsertTable);
-                }
+                ui.add_space(6.0);
+            });
             });
         });
     }
@@ -505,12 +531,41 @@ impl App {
     fn library_panel(&mut self, ui: &mut Ui) {
         egui::Panel::left("library").resizable(false).exact_size(246.0).show(ui, |ui| {
             ui.set_max_width(234.0);
+            self.library_contents(ui, None);
+        });
+    }
+
+    /// Bibliothèque flottante (tablette / téléphone) : elle passe au-dessus de l'ardoise
+    /// au lieu de la rétrécir, et se referme après l'insertion d'une forme.
+    fn library_overlay(&mut self, ctx: &Context) {
+        // pendant le glisser d'une forme, le panneau s'efface pour laisser voir l'ardoise
+        if egui::DragAndDrop::has_payload_of_type::<LibItem>(ctx) {
+            return;
+        }
+        let c = self.canvas;
+        let w = if self.form == crate::layout::FormFactor::Phone { (c.width() - 16.0).max(200.0) } else { 280.0f32.min(c.width() - 16.0) };
+        let h = (c.height() - 16.0).max(120.0);
+        egui::Area::new(egui::Id::new("library_overlay"))
+            .fixed_pos(c.left_top() + vec2(8.0, 8.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).corner_radius(CornerRadius::same(10)).inner_margin(10.0).show(ui, |ui| {
+                    ui.set_width(w - 20.0);
+                    self.library_contents(ui, Some(h - 130.0));
+                });
+            });
+    }
+
+    fn library_contents(&mut self, ui: &mut Ui, scroll_h: Option<f32>) {
+        {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.heading("Formes");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("✖").on_hover_text("Fermer (I)").clicked() {
+                    let t = crate::layout::target(ui.ctx(), 22.0);
+                    if ui.add(Button::new("✖").frame(false).min_size(vec2(t, t))).on_hover_text("Fermer (I)").clicked() {
                         self.show_library = false;
+                        self.save_settings();
                     }
                 });
             });
@@ -518,7 +573,11 @@ impl App {
             ui.label(RichText::new("Cliquez ou glissez sur l'ardoise").weak().small());
             ui.add_space(2.0);
             let q = self.library_search.trim().to_lowercase();
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            let mut sa = egui::ScrollArea::vertical();
+            if let Some(h) = scroll_h {
+                sa = sa.max_height(h).min_scrolled_height(h);
+            }
+            sa.show(ui, |ui| {
                 for (cat, kinds) in crate::stencils::LIBRARY {
                     let list: Vec<ShapeKind> = kinds.iter().copied().filter(|k| q.is_empty() || k.label().to_lowercase().contains(&q) || cat.to_lowercase().contains(&q)).collect();
                     if list.is_empty() {
@@ -549,11 +608,12 @@ impl App {
                     });
                 }
             });
-        });
+        }
     }
 
     fn lib_tile(&mut self, ui: &mut Ui, item: LibItem, tip: &str) {
-        let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click_and_drag());
+        let side = crate::layout::target(ui.ctx(), 40.0);
+        let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click_and_drag());
         let p = ui.painter();
         if resp.hovered() {
             p.rect_filled(rect, 6.0, ui.visuals().widgets.hovered.weak_bg_fill);
@@ -561,9 +621,12 @@ impl App {
         match item {
             LibItem::Shape(k) => {
                 let ds = k.default_size();
-                let s = (31.0 / ds.x).min(31.0 / ds.y);
+                let s = ((side - 9.0) / ds.x).min((side - 9.0) / ds.y);
                 let inner = egui::Rect::from_center_size(rect.center() - if k.label_pos() == crate::stencils::LabelPos::Below { vec2(0.0, 0.0) } else { Vec2::ZERO }, ds * s);
-                crate::stencils::draw(p, k, inner, Stroke::new(1.1, k.default_stroke()), k.default_fill(), false);
+                // en thème sombre, contour clair : sinon les formes sans remplissage
+                // (acteur UML, pictogrammes) disparaissent sur le fond du panneau
+                let stroke = if self.dark { Color32::from_gray(200) } else { k.default_stroke() };
+                crate::stencils::draw(p, k, inner, Stroke::new(1.1, stroke), k.default_fill(), false);
             }
             LibItem::Glyph(g) => {
                 p.text(rect.center(), Align2::CENTER_CENTER, g, FontId::proportional(22.0), self.ink(INK));
@@ -579,6 +642,10 @@ impl App {
                 LibItem::Shape(k) => self.insert_stencil(k, None),
                 LibItem::Glyph(g) => self.insert_icon(g, None),
             }
+            // panneau flottant : on le referme pour voir la forme insérée
+            if !self.form.docked_panels() {
+                self.show_library = false;
+            }
         }
     }
 
@@ -588,15 +655,133 @@ impl App {
         egui::Panel::right("props").resizable(false).exact_size(252.0).show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.add_space(6.0);
-                if self.selection.is_empty() {
-                    self.tool_style_ui(ui);
-                } else {
-                    self.selection_layers_ui(ui);
-                    self.selection_ui(ui);
-                }
+                self.props_contents(ui);
                 ui.add_space(10.0);
             });
         });
+    }
+
+    /// Contenu du panneau des propriétés : d'abord ce que l'on modifie le plus
+    /// (couleurs, texte, disposition), puis les calques de la sélection, repliés.
+    fn props_contents(&mut self, ui: &mut Ui) {
+        if self.selection.is_empty() {
+            self.tool_style_ui(ui);
+        } else {
+            self.selection_ui(ui);
+            ui.add_space(6.0);
+            ui.separator();
+            self.selection_layers_ui(ui);
+        }
+    }
+
+    /// Propriétés flottantes (tablette : à droite ; téléphone : volet en bas).
+    /// Repliables pour libérer l'ardoise ; l'ardoise garde toujours sa taille.
+    fn props_overlay(&mut self, ctx: &Context) {
+        let c = self.canvas;
+        let phone = self.form == crate::layout::FormFactor::Phone;
+        let (pos, pivot, w, max_h) = if phone {
+            (c.left_bottom(), Align2::LEFT_BOTTOM, c.width(), (c.height() * 0.45).max(160.0))
+        } else {
+            (c.right_top() + vec2(-8.0, 8.0), Align2::RIGHT_TOP, 272.0f32.min(c.width() - 16.0), (c.height() - 16.0).max(160.0))
+        };
+        let radius = if phone { CornerRadius { nw: 14, ne: 14, sw: 0, se: 0 } } else { CornerRadius::same(10) };
+        egui::Area::new(egui::Id::new("props_overlay"))
+            .fixed_pos(pos)
+            .pivot(pivot)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).corner_radius(radius).inner_margin(10.0).show(ui, |ui| {
+                    ui.set_width(w - 20.0);
+                    if phone {
+                        // poignée du volet : signale qu'il se replie (comme les volets Android / iOS)
+                        let (r, resp) = ui.allocate_exact_size(vec2(w - 20.0, 10.0), Sense::click());
+                        let bar = egui::Rect::from_center_size(r.center(), vec2(36.0, 4.0));
+                        ui.painter().rect_filled(bar, 2.0, ui.visuals().weak_text_color().gamma_multiply(0.6));
+                        if resp.clicked() {
+                            self.props_collapsed = !self.props_collapsed;
+                        }
+                    }
+                    let title = if self.selection.is_empty() { "Outil" } else { "Propriétés" };
+                    let toggle = ui
+                        .horizontal(|ui| {
+                            ui.label(RichText::new(title).strong());
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let (icon, tip) = if self.props_collapsed { ("⏶", "Afficher les propriétés") } else { ("⏷", "Replier les propriétés") };
+                                let t = crate::layout::target(ui.ctx(), 26.0);
+                                ui.add(Button::new(icon).min_size(vec2(t, t))).on_hover_text(tip).clicked()
+                            })
+                            .inner
+                        })
+                        .inner;
+                    if toggle {
+                        self.props_collapsed = !self.props_collapsed;
+                    }
+                    if !self.props_collapsed {
+                        ui.separator();
+                        egui::ScrollArea::vertical().max_height(max_h - 60.0).min_scrolled_height(max_h - 60.0).show(ui, |ui| {
+                            self.props_contents(ui);
+                            ui.add_space(6.0);
+                        });
+                    }
+                });
+            });
+    }
+
+    /// Deux doigts : déplacer la vue (le pincement pour zoomer est géré par l'ardoise).
+    /// Le premier doigt a pu commencer un trait ou un déplacement : on l'annule.
+    fn touch_gestures(&mut self, ctx: &Context) {
+        let Some(mt) = ctx.multi_touch() else { return };
+        if mt.num_touches < 2 {
+            return;
+        }
+        let over = ctx.input(|i| i.pointer.hover_pos()).map(|p| self.canvas.contains(p)).unwrap_or(true);
+        if !over {
+            return;
+        }
+        match std::mem::take(&mut self.drag) {
+            Drag::Draw { id } | Drag::Create { id, .. } => {
+                self.items.retain(|i| i.id != id);
+                self.selection.retain(|s| *s != id);
+                if self.editing == Some(id) {
+                    self.editing = None;
+                }
+            }
+            Drag::Move { orig, .. } | Drag::ResizeMulti { orig, .. } => {
+                for o in orig {
+                    if let Some(it) = self.item_mut(o.id) {
+                        *it = o;
+                    }
+                }
+            }
+            Drag::Resize { orig, .. } => {
+                if let Some(it) = self.item_mut(orig.id) {
+                    *it = orig;
+                }
+            }
+            _ => {}
+        }
+        self.guides.clear();
+        self.offset -= mt.translation_delta / self.zoom;
+        ctx.request_repaint();
+    }
+
+    /// Format de la fenêtre et passage automatique en mode tactile au premier toucher.
+    fn update_form_factor(&mut self, ctx: &Context) {
+        let form = crate::layout::FormFactor::of(ctx);
+        if form != self.form {
+            // en quittant l'ordinateur, la bibliothèque flottante démarre fermée
+            if self.form.docked_panels() && !form.docked_panels() {
+                self.show_library = false;
+            }
+            self.form = form;
+        }
+        if !self.touch_mode && !self.touch_auto_done && ctx.input(|i| i.any_touches()) {
+            self.touch_auto_done = true;
+            self.touch_mode = true;
+            self.apply_theme();
+            self.save_settings();
+            self.toast("Mode tactile activé : commandes agrandies (Affichage → Mode tactile pour le désactiver)");
+        }
     }
 
     fn tool_style_ui(&mut self, ui: &mut Ui) {
@@ -891,7 +1076,8 @@ impl App {
                         ui.label("Changer de pictogramme");
                         ui.horizontal_wrapped(|ui| {
                             for (g, tip) in ICONS.iter().take(30) {
-                                if ui.add_sized([26.0, 26.0], Button::new(RichText::new(*g).size(15.0))).on_hover_text(*tip).clicked() {
+                                let t = crate::layout::target(ui.ctx(), 26.0);
+                                if ui.add_sized([t, t], Button::new(RichText::new(*g).size(15.0))).on_hover_text(*tip).clicked() {
                                     let gs = g.to_string();
                                     self.apply("glyph", |i| if let Kind::Icon { glyph, .. } = &mut i.kind { *glyph = gs.clone() });
                                 }
@@ -1165,20 +1351,23 @@ impl App {
     // ------------------------------------------------------------ superpositions
 
     fn zoom_widget(&mut self, ctx: &Context) {
-        let pos = self.canvas.left_bottom() + vec2(12.0, -12.0);
-        egui::Area::new(egui::Id::new("zoom_area")).fixed_pos(pos).pivot(Align2::LEFT_BOTTOM).order(egui::Order::Foreground).show(ctx, |ui| {
+        // téléphone : en haut à droite, pour ne pas passer sous le volet des propriétés
+        let phone = self.form == crate::layout::FormFactor::Phone;
+        let (pos, pivot) = if phone { (self.canvas.right_top() + vec2(-8.0, 8.0), Align2::RIGHT_TOP) } else { (self.canvas.left_bottom() + vec2(12.0, -12.0), Align2::LEFT_BOTTOM) };
+        let t = crate::layout::target(ctx, 0.0);
+        egui::Area::new(egui::Id::new("zoom_area")).fixed_pos(pos).pivot(pivot).order(egui::Order::Foreground).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).corner_radius(CornerRadius::same(8)).inner_margin(4.0).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.button("−").on_hover_text("Zoom arrière").clicked() {
+                    if ui.add(Button::new("−").min_size(vec2(t, t))).on_hover_text("Zoom arrière").clicked() {
                         self.actions.push(Action::ZoomOut);
                     }
-                    if ui.add(Button::new(format!("{:.0} %", self.zoom * 100.0)).min_size(vec2(58.0, 0.0))).on_hover_text("Revenir à 100 %").clicked() {
+                    if ui.add(Button::new(format!("{:.0} %", self.zoom * 100.0)).min_size(vec2(58.0, t))).on_hover_text("Revenir à 100 %").clicked() {
                         self.actions.push(Action::Zoom100);
                     }
-                    if ui.button("+").on_hover_text("Zoom avant").clicked() {
+                    if ui.add(Button::new("+").min_size(vec2(t, t))).on_hover_text("Zoom avant").clicked() {
                         self.actions.push(Action::ZoomIn);
                     }
-                    if ui.button("⛶").on_hover_text("Tout afficher (Ctrl+1)").clicked() {
+                    if ui.add(Button::new("⛶").min_size(vec2(t, t))).on_hover_text("Tout afficher (Ctrl+1)").clicked() {
                         self.actions.push(Action::ZoomFit);
                     }
                 });
@@ -1187,10 +1376,18 @@ impl App {
     }
 
     fn minimap(&mut self, ctx: &Context) {
-        if self.items.is_empty() {
+        // Pas de mini-carte quand l'ardoise est étroite (téléphone, fenêtre réduite) :
+        // elle masquerait le zoom et le contenu.
+        if self.items.is_empty() || self.form == crate::layout::FormFactor::Phone || self.canvas.width() < 640.0 || self.canvas.height() < 420.0 {
             return;
         }
-        let size = vec2(210.0, 140.0);
+        // tablette : les propriétés flottantes occupent déjà le bord droit
+        if !self.form.docked_panels() && self.rec_layout.is_none() && self.panels_visible().2 && !self.props_collapsed {
+            return;
+        }
+        // mini-carte proportionnée à l'ardoise (au plus 210 × 140)
+        let k = (self.canvas.width() / 1000.0).clamp(0.7, 1.0);
+        let size = vec2(210.0, 140.0) * k;
         let pos = self.canvas.right_bottom() + vec2(-12.0, -12.0);
         let view = self.view_world();
         let bounds = match self.minimap_frozen {
@@ -1336,7 +1533,7 @@ impl App {
 
         // aide
         let mut open = self.show_help;
-        egui::Window::new("Raccourcis et astuces").open(&mut open).collapsible(false).default_width(520.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+        egui::Window::new("Raccourcis et astuces").open(&mut open).collapsible(false).default_width(520.0f32.min(ctx.content_rect().width() - 24.0)).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
                 let sections: &[(&str, &[(&str, &str)])] = &[
                     ("Navigation", &[

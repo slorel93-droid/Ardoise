@@ -1,9 +1,12 @@
-//! Ardoise : la même base pour Windows (exe) et Android (apk).
+//! Ardoise : une seule base de code pour Windows (.exe) et tablette Android (.apk).
+//! Le binaire Windows (main.rs) et le point d'entrée Android (`android_main`,
+//! plus bas) appellent tous deux `run`.
 #![allow(deprecated)]
 
 mod app;
 mod canvas;
 mod layers;
+mod layout;
 mod model;
 mod platform;
 mod clipboard;
@@ -16,7 +19,11 @@ mod table;
 mod tabs;
 mod ui;
 
+#[cfg(not(target_os = "android"))]
+pub use app::single_instance;
+
 use std::sync::Arc;
+
 
 fn setup_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
@@ -60,9 +67,6 @@ fn setup_fonts(ctx: &egui::Context) {
         s.text_styles.insert(TextStyle::Button, FontId::new(14.0, FontFamily::Proportional));
         s.text_styles.insert(TextStyle::Heading, FontId::new(19.0, FontFamily::Proportional));
         s.text_styles.insert(TextStyle::Small, FontId::new(11.5, FontFamily::Proportional));
-        s.spacing.button_padding = egui::vec2(7.0, 4.0);
-        s.spacing.item_spacing = egui::vec2(7.0, 6.0);
-        s.spacing.interact_size.y = 24.0;
     });
 }
 
@@ -72,7 +76,25 @@ fn icon() -> egui::IconData {
     egui::IconData { width: img.width(), height: img.height(), rgba: img.into_raw() }
 }
 
-fn run(options: eframe::NativeOptions) -> eframe::Result<()> {
+/// Options de fenêtre communes. Sur Android, la fenêtre occupe tout l'écran :
+/// seules les options sans effet sur mobile (taille, icône) diffèrent.
+#[cfg(not(target_os = "android"))]
+pub fn native_options() -> eframe::NativeOptions {
+    eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Ardoise")
+            .with_inner_size([1400.0, 880.0])
+            // 360 px : la mise en page téléphone (layout.rs) prend le relais
+            .with_min_inner_size([360.0, 450.0])
+            .with_icon(Arc::new(icon()))
+            .with_drag_and_drop(true),
+        clipboard_shortcuts: false,
+        ..Default::default()
+    }
+}
+
+/// Lance l'application avec les options données (ordinateur ou Android).
+pub fn run(options: eframe::NativeOptions) -> eframe::Result<()> {
     eframe::run_native(
         "Ardoise",
         options,
@@ -81,26 +103,6 @@ fn run(options: eframe::NativeOptions) -> eframe::Result<()> {
             Ok(Box::new(app::App::new(cc)))
         }),
     )
-}
-
-/// Point d'entrée Windows / Linux (appelé par `main.rs`).
-#[cfg(not(target_os = "android"))]
-pub fn run_desktop() -> eframe::Result<()> {
-    // Ardoise déjà ouverte : le fichier s'ouvre dans un onglet de la fenêtre existante.
-    let Some(_instance_lock) = app::single_instance() else {
-        return Ok(());
-    };
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Ardoise")
-            .with_inner_size([1400.0, 880.0])
-            .with_min_inner_size([700.0, 450.0])
-            .with_icon(Arc::new(icon()))
-            .with_drag_and_drop(true),
-        clipboard_shortcuts: false,
-        ..Default::default()
-    };
-    run(options)
 }
 
 /// Point d'entrée Android (NativeActivity) : appelé par android-activity au lancement de l'apk.

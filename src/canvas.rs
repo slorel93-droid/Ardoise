@@ -580,7 +580,7 @@ impl App {
                                     }
                                 }
                                 for (h, hp) in self.handles_for(it) {
-                                    if hp.distance(p) < 8.0 {
+                                    if hp.distance(p) < crate::layout::handle_hit(&self.ctx) {
                                         cursor = Some(match h {
                                             0 | 4 => CursorIcon::ResizeNwSe,
                                             2 | 6 => CursorIcon::ResizeNeSw,
@@ -595,7 +595,7 @@ impl App {
                             }
                         }
                         for (h, hp) in self.multi_handles() {
-                            if hp.distance(p) < 8.0 {
+                            if hp.distance(p) < crate::layout::handle_hit(&self.ctx) {
                                 cursor = Some(match h {
                                     0 | 4 => CursorIcon::ResizeNwSe,
                                     2 | 6 => CursorIcon::ResizeNeSw,
@@ -830,7 +830,7 @@ impl App {
     fn begin_select_drag(&mut self, origin: Pos2, w: Pos2, mods: egui::Modifiers) {
         // Poignées de la sélection multiple
         for (h, hp) in self.multi_handles() {
-            if hp.distance(origin) < 8.0 {
+            if hp.distance(origin) < crate::layout::handle_hit(&self.ctx) {
                 let bbox = self.multi_bbox().unwrap();
                 self.checkpoint();
                 let orig: Vec<Item> = self.items.iter().filter(|i| self.selection.contains(&i.id)).cloned().collect();
@@ -854,7 +854,7 @@ impl App {
                     }
                 }
                 for (h, hp) in self.handles_for(&it) {
-                    if hp.distance(origin) < 8.0 {
+                    if hp.distance(origin) < crate::layout::handle_hit(&self.ctx) {
                         self.checkpoint();
                         self.drag = Drag::Resize { id: it.id, handle: h, orig: it.clone(), start: w };
                         return;
@@ -1236,7 +1236,32 @@ impl App {
     // ================================================================ menu contextuel
 
     fn context_menu(&mut self, _ui: &Ui, resp: &Response) {
-        resp.context_menu(|ui| {
+        // Au doigt, un appui long ouvre le menu (équivalent du clic droit) et
+        // sélectionne d'abord ce qui est sous le doigt.
+        let long = resp.long_touched();
+        if long {
+            if let Some(p) = resp.interact_pointer_pos() {
+                self.stop_edit();
+                let w = self.to_world(p);
+                self.menu_world = Some(w);
+                match self.hit_test(w) {
+                    Some(id) => {
+                        if !self.selection.contains(&id) {
+                            self.selection = vec![id];
+                        }
+                    }
+                    None => self.selection.clear(),
+                }
+            }
+        }
+        let open = if resp.secondary_clicked() || long {
+            Some(egui::SetOpenCommand::Bool(true))
+        } else if resp.clicked() {
+            Some(egui::SetOpenCommand::Bool(false))
+        } else {
+            None
+        };
+        egui::Popup::context_menu(resp).open_memory(open).show(|ui| {
             ui.set_min_width(210.0);
             let sel = self.selection.clone();
             let act = |ui: &mut Ui, label: &str, shortcut: &str, a: Action, actions: &mut Vec<Action>| {
@@ -1814,7 +1839,8 @@ impl App {
                     if single && !it.locked && self.editing.is_none() {
                         let crop = self.crop_mode && matches!(it.kind, Kind::Image { .. });
                         for (_, hp) in self.handles_for(it) {
-                            let r = Rect::from_center_size(hp, vec2(9.0, 9.0));
+                            let hs = crate::layout::handle_size(&self.ctx);
+                            let r = Rect::from_center_size(hp, vec2(hs, hs));
                             if crop {
                                 painter.rect_filled(r.expand(1.0), 1.0, Color32::from_rgb(255, 152, 0));
                                 painter.rect_stroke(r.expand(1.0), 1.0, Stroke::new(1.5, Color32::from_gray(40)), StrokeKind::Inside);
@@ -1850,7 +1876,8 @@ impl App {
                 let sr = self.rect_to_screen(b).expand(4.0);
                 painter.rect_stroke(sr, 0.0, Stroke::new(1.0, ACCENT.gamma_multiply(0.7)), StrokeKind::Middle);
                 for (_, hp) in self.multi_handles() {
-                    let r = Rect::from_center_size(hp, vec2(9.0, 9.0));
+                    let hs = crate::layout::handle_size(&self.ctx);
+                    let r = Rect::from_center_size(hp, vec2(hs, hs));
                     painter.rect_filled(r, 2.0, Color32::WHITE);
                     painter.rect_stroke(r, 2.0, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
                 }
@@ -1896,16 +1923,34 @@ impl App {
         let ctx = ui.ctx();
         if self.items.is_empty() && !self.export_hide_ui {
             let c = self.canvas.center();
-            let col = if self.dark { Color32::from_gray(150) } else { Color32::from_gray(130) };
+            // gris lisible (≥ 4,5:1 sur le fond de l'ardoise)
+            let col = if self.dark { Color32::from_gray(165) } else { Color32::from_gray(100) };
             painter.text(c - vec2(0.0, 56.0), Align2::CENTER_CENTER, "Votre ardoise est vide", FontId::proportional(26.0), col);
-            let lines = [
-                "Ctrl+V pour coller une image, un texte, un lien ou des fichiers",
-                "Glissez-déposez des images, PDF ou n'importe quel fichier",
-                "Double-cliquez n'importe où pour écrire • Molette pour zoomer",
-                "Clic molette, clic droit glissé ou Espace + glisser pour se déplacer",
-            ];
-            for (k, l) in lines.iter().enumerate() {
-                painter.text(c + vec2(0.0, k as f32 * 24.0 - 8.0), Align2::CENTER_CENTER, *l, FontId::proportional(15.0), col);
+            let lines: [&str; 4] = if crate::layout::is_touch(ctx) {
+                [
+                    "Touchez « + » à gauche pour insérer une image, un fichier ou un tableau",
+                    "Touchez deux fois n'importe où pour écrire",
+                    "Pincez à deux doigts pour zoomer, glissez à deux doigts pour vous déplacer",
+                    "Appui long sur un élément : menu (copier, dupliquer, supprimer…)",
+                ]
+            } else {
+                [
+                    "Ctrl+V pour coller une image, un texte, un lien ou des fichiers",
+                    "Glissez-déposez des images, PDF ou n'importe quel fichier",
+                    "Double-cliquez n'importe où pour écrire • Molette pour zoomer",
+                    "Clic molette, clic droit glissé ou Espace + glisser pour se déplacer",
+                ]
+            };
+            // lignes renvoyées à la ligne : sur un écran étroit elles ne débordent plus
+            let wrap = (self.canvas.width() - 32.0).max(120.0);
+            let mut y = c.y - 20.0;
+            for l in lines.iter() {
+                let mut job = egui::text::LayoutJob::simple(l.to_string(), FontId::proportional(15.0), col, wrap);
+                job.halign = egui::Align::Center;
+                let g = ctx.fonts_mut(|f| f.layout_job(job));
+                let h = g.size().y;
+                painter.galley(pos2(c.x, y), g, col);
+                y += h + 6.0;
             }
         }
         let hovering_files = ctx.input(|i| !i.raw.hovered_files.is_empty());

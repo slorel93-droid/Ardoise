@@ -261,7 +261,7 @@ impl App {
         }
         egui::CollapsingHeader::new(RichText::new(format!("Calques de la sélection ({})", ids.len())).strong())
             .id_salt("sel_layers")
-            .default_open(true)
+            .default_open(false)
             .show(ui, |ui| {
                 self.layer_list(ui, &ids, "sel_layers_list", 260.0, false);
                 ui.add_space(4.0);
@@ -271,7 +271,6 @@ impl App {
                     self.save_settings();
                 }
             });
-        ui.separator();
     }
 
     /// Panneau « Calques » complet (F7).

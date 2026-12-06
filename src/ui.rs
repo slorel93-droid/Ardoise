@@ -424,7 +424,7 @@ impl App {
                     (Tool::Line, "Ligne (L)"),
                     (Tool::Pen, "Crayon (P)"),
                     (Tool::Marker, "Surligneur (M)"),
-                    (Tool::Laser, "Pointeur laser (K)\nPour les réunions : maintenez le clic, la traînée s'efface toute seule.\nRien n'est ajouté à l'ardoise."),
+                    (Tool::Laser, "Pointeur laser (K)\nPour les réunions : clic droit maintenu = traînée lumineuse qui s'efface toute seule.\nClic gauche = sélectionner et déplacer les éléments.\nRien n'est ajouté à l'ardoise."),
                 ];
                 for (t, tip) in tools {
                     let sel = self.tool == t;
@@ -607,7 +607,7 @@ impl App {
         }
         if self.tool == Tool::Laser {
             ui.heading("Pointeur laser");
-            ui.label(RichText::new("Maintenez le clic pour tracer : la traînée s'efface toute seule. Rien n'est ajouté à l'ardoise.").weak());
+            ui.label(RichText::new("Maintenez le clic droit pour tracer : la traînée s'efface toute seule. Le clic gauche sélectionne et déplace les éléments comme d'habitude. Rien n'est ajouté à l'ardoise.").weak());
             ui.add_space(6.0);
             ui.label("Couleur");
             ui.horizontal_wrapped(|ui| {
@@ -1352,7 +1352,7 @@ impl App {
                         ("Double-clic dans le vide", "Écrire un texte"),
                         ("T, N, R, O, D, A, L, P, M", "Texte, note, rectangle, ellipse, losange, flèche, ligne, crayon, surligneur"),
                         ("I  /  Ctrl+K", "Pictogrammes / lien web"),
-                        ("K", "Pointeur laser (réunions)"),
+                        ("K", "Pointeur laser (réunions) : clic droit glissé = traînée, clic gauche = sélection"),
                         ("Ctrl+B / I / U", "Texte ou note : gras / italique / souligné (Ctrl+Maj+X : barré)"),
                         ("F9", "Filmer l'ardoise en vidéo (MP4 + micro) ; F9 à nouveau pour arrêter"),
                         ("F8 → Vidéo", "Filmer une autre zone de l'écran (Creo, PDF…)"),

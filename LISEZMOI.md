@@ -21,6 +21,11 @@
 
 ## Nouveautés v1.5
 
+- **Pointeur laser** : le clic gauche sélectionne et déplace les éléments de l'ardoise (comme l'outil
+  Sélection, poignées et double-clic compris) ; le **clic droit glissé** trace la traînée lumineuse.
+  En mode laser, le clic droit n'ouvre plus le menu contextuel et ne déplace plus la vue
+  (clic molette ou Espace+glisser pour se déplacer).
+
 - **Correction** : en dézoomant puis en rezoomant, une note (ou un texte) pouvait changer de forme
   et son texte passer à la ligne autrement. Cause : les retours à la ligne et la hauteur étaient
   recalculés à l'écran avec une taille de police arrondie ; dézoomé, le texte prenait plus de lignes
@@ -45,7 +50,8 @@
 ## Nouveautés v1.4
 
 - **Pointeur laser** (barre de gauche, sous le surligneur, ou touche **K**) : pour les réunions. Un point
-  lumineux suit la souris ; en maintenant le clic, il laisse une traînée qui s'efface toute seule.
+  lumineux suit la souris ; en maintenant le clic droit, il laisse une traînée qui s'efface toute seule.
+  Le clic gauche sélectionne et déplace les éléments comme avec l'outil Sélection.
   Rien n'est ajouté à l'ardoise. Couleur au choix dans le panneau de droite.
 - **Vidéo** (capture 📷 / F8 → « ⏺ Vidéo ») : tracez la zone à filmer (ou « Écran entier »), sur
   n'importe quel écran. L'enregistrement démarre après 3 s ; une barre en haut d'Ardoise affiche le

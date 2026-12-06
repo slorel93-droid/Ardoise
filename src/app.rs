@@ -346,6 +346,14 @@ pub struct App {
     pub insert_anchor: Option<Pos2>,
     pub table_cursor: Option<(u64, usize, usize)>,
     pub show_library: bool,
+    /// Mode tactile : commandes de 44 px, poignées agrandies (voir layout.rs).
+    pub touch_mode: bool,
+    /// Le mode tactile a déjà été proposé automatiquement (premier contact tactile).
+    pub touch_auto_done: bool,
+    /// Format courant de la fenêtre (ordinateur / tablette / téléphone).
+    pub form: crate::layout::FormFactor,
+    /// Panneau des propriétés replié (tablette / téléphone).
+    pub props_collapsed: bool,
     pub library_search: String,
     pub guides: Vec<[Pos2; 2]>,
     pub snap_guides: bool,
@@ -442,6 +450,10 @@ impl App {
             insert_anchor: None,
             table_cursor: None,
             show_library: true,
+            touch_mode: crate::layout::touch_default(),
+            touch_auto_done: false,
+            form: crate::layout::FormFactor::Desktop,
+            props_collapsed: false,
             library_search: String::new(),
             guides: Vec::new(),
             snap_guides: true,
@@ -1423,13 +1435,16 @@ impl App {
                 self.show_grid = v["grid"].as_bool().unwrap_or(true);
                 self.show_minimap = v["minimap"].as_bool().unwrap_or(true);
                 self.show_layers = v["layers"].as_bool().unwrap_or(false);
+                self.show_library = v["library"].as_bool().unwrap_or(true);
+                self.touch_mode = v["touch"].as_bool().unwrap_or(crate::layout::touch_default());
+                self.touch_auto_done = v["touch_auto"].as_bool().unwrap_or(false);
                 self.recent = v["recent"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
             }
         }
     }
 
     pub fn save_settings(&self) {
-        let v = serde_json::json!({ "dark": self.dark, "grid": self.show_grid, "minimap": self.show_minimap, "layers": self.show_layers, "recent": self.recent });
+        let v = serde_json::json!({ "dark": self.dark, "grid": self.show_grid, "minimap": self.show_minimap, "layers": self.show_layers, "library": self.show_library, "touch": self.touch_mode, "touch_auto": self.touch_auto_done, "recent": self.recent });
         let _ = std::fs::write(Self::settings_path(), v.to_string());
     }
 
@@ -1445,7 +1460,10 @@ impl App {
         let mut v = if self.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
         v.selection.bg_fill = ACCENT.gamma_multiply(0.55);
         v.hyperlink_color = ACCENT;
+        // Texte secondaire lisible : au moins 4,5:1 sur le fond des panneaux (WCAG AA).
+        v.weak_text_color = Some(if self.dark { Color32::from_gray(160) } else { Color32::from_gray(100) });
         self.ctx.set_visuals(v);
+        crate::layout::apply_density(&self.ctx, self.touch_mode);
     }
 
     // ------------------------------------------------------------ boucle

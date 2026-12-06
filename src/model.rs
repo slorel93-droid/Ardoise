@@ -224,9 +224,94 @@ pub struct Item {
     /// Nom donné dans le panneau des calques (sinon nom automatique).
     #[serde(default)]
     pub name: Option<String>,
+    /// Rotation autour du centre de `rect`, en radians (sens horaire à l'écran).
+    /// `rect` reste le rectangle « droit » de l'élément. Les éléments faits de points
+    /// (flèches, traits) ne l'utilisent pas : leurs points sont tournés directement.
+    #[serde(default)]
+    pub rotation: f32,
+}
+
+/// Ramène un angle dans ]-π, π].
+pub fn norm_angle(a: f32) -> f32 {
+    let t = std::f32::consts::TAU;
+    let mut a = a % t;
+    if a > std::f32::consts::PI {
+        a -= t;
+    } else if a <= -std::f32::consts::PI {
+        a += t;
+    }
+    a
+}
+
+/// Tourne `p` de `a` radians autour de `c`.
+pub fn rotate_point(p: Pos2, c: Pos2, a: f32) -> Pos2 {
+    if a == 0.0 {
+        return p;
+    }
+    let (sn, cs) = a.sin_cos();
+    let d = p - c;
+    pos2(c.x + d.x * cs - d.y * sn, c.y + d.x * sn + d.y * cs)
 }
 
 impl Item {
+    /// L'élément tourne-t-il comme un bloc (rotation stockée) ? Sinon ses points sont tournés.
+    pub fn rotates_as_box(&self) -> bool {
+        !matches!(self.kind, Kind::Arrow { .. } | Kind::Pen { .. })
+    }
+
+    /// Point de l'ardoise → repère de l'élément non tourné.
+    pub fn to_local(&self, w: Pos2) -> Pos2 {
+        rotate_point(w, self.rect.center(), -self.rotation)
+    }
+
+    /// Repère de l'élément non tourné → point de l'ardoise.
+    pub fn to_world(&self, p: Pos2) -> Pos2 {
+        rotate_point(p, self.rect.center(), self.rotation)
+    }
+
+    /// Coins du rectangle tourné (haut-gauche, haut-droit, bas-droit, bas-gauche).
+    pub fn corners(&self) -> [Pos2; 4] {
+        let r = self.rect;
+        [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].map(|p| self.to_world(p))
+    }
+
+    /// Rectangle englobant réel (rotation comprise).
+    pub fn aabb(&self) -> Rect {
+        if self.rotation == 0.0 {
+            return self.rect;
+        }
+        let c = self.corners();
+        let mut r = Rect::from_min_max(c[0], c[0]);
+        for p in &c[1..] {
+            r.extend_with(*p);
+        }
+        r
+    }
+
+    /// Tourne l'élément de `delta` radians autour de `pivot`.
+    pub fn rotate_about(&mut self, pivot: Pos2, delta: f32) {
+        if self.rotates_as_box() {
+            let c = self.rect.center();
+            let nc = rotate_point(c, pivot, delta);
+            self.rect = self.rect.translate(nc - c);
+            self.rotation = norm_angle(self.rotation + delta);
+            return;
+        }
+        match &mut self.kind {
+            Kind::Arrow { a, b, .. } => {
+                *a = rotate_point(*a, pivot, delta);
+                *b = rotate_point(*b, pivot, delta);
+            }
+            Kind::Pen { points, .. } => {
+                for p in points.iter_mut() {
+                    *p = rotate_point(*p, pivot, delta);
+                }
+            }
+            _ => {}
+        }
+        self.refresh_bounds();
+    }
+
     pub fn kind_name(&self) -> &'static str {
         match &self.kind {
             Kind::Image { .. } => "Image",

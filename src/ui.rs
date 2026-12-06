@@ -291,6 +291,39 @@ impl App {
         });
     }
 
+    /// Rotation : angle en degrés (éléments « boîte ») et quarts de tour.
+    fn rotation_ui(&mut self, ui: &mut Ui, sel: &[u64], first: &Item) {
+        let items: Vec<&Item> = self.items.iter().filter(|i| sel.contains(&i.id) && !i.locked).collect();
+        if items.is_empty() {
+            return;
+        }
+        let boxes = sel.len() == 1 && items.iter().all(|i| i.rotates_as_box());
+        let pivot = items.iter().map(|i| i.aabb()).reduce(|a, b| a.union(b)).unwrap().center();
+        ui.label("Rotation");
+        let t = crate::layout::target(ui.ctx(), 24.0);
+        ui.horizontal(|ui| {
+            if boxes {
+                let mut deg = first.rotation.to_degrees();
+                let resp = ui.add(egui::DragValue::new(&mut deg).speed(1.0).range(-180.0..=180.0).suffix("°").max_decimals(1));
+                if resp.changed() {
+                    let a = crate::model::norm_angle(deg.to_radians());
+                    self.apply("rotation", |i| if !i.locked { i.rotation = a });
+                }
+            }
+            let turn = |ui: &mut Ui, label: &str, tip: &str, delta: f32, this: &mut Self| {
+                if ui.add_sized([t + 6.0, t], Button::new(label)).on_hover_text(tip).clicked() {
+                    this.apply("rotate_q", |i| if !i.locked { i.rotate_about(pivot, delta) });
+                }
+            };
+            turn(ui, "↺", "Quart de tour à gauche", -std::f32::consts::FRAC_PI_2, self);
+            turn(ui, "↻", "Quart de tour à droite", std::f32::consts::FRAC_PI_2, self);
+            if boxes && items_rotated(self, sel) && ui.add_sized([t + 6.0, t], Button::new("0°")).on_hover_text("Remettre droit").clicked() {
+                self.apply("rotation", |i| if !i.locked { i.rotation = 0.0 });
+            }
+        });
+        ui.add_space(2.0);
+    }
+
     fn apply(&mut self, tag: &'static str, mut f: impl FnMut(&mut Item)) {
         self.checkpoint_tag(tag);
         let sel = self.selection.clone();
@@ -763,13 +796,33 @@ impl App {
     /// Deux doigts : déplacer la vue (le pincement pour zoomer est géré par l'ardoise).
     /// Le premier doigt a pu commencer un trait ou un déplacement : on l'annule.
     fn touch_gestures(&mut self, ctx: &Context) {
-        let Some(mt) = ctx.multi_touch() else { return };
-        if mt.num_touches < 2 {
+        let Some(mt) = ctx.multi_touch().filter(|m| m.num_touches >= 2) else {
+            self.touch_rotate = None;
+            return;
+        };
+        let over = ctx.input(|i| i.pointer.hover_pos()).map(|p| self.canvas.contains(p)).unwrap_or(true);
+        if !over && self.touch_rotate.is_none() {
             return;
         }
-        let over = ctx.input(|i| i.pointer.hover_pos()).map(|p| self.canvas.contains(p)).unwrap_or(true);
-        if !over {
-            return;
+        // Début du geste : deux doigts posés sur la sélection → on la tourne
+        // (et on la déplace) au lieu de faire défiler l'ardoise.
+        if self.touch_rotate.is_none() {
+            let w = self.to_world(mt.center_pos);
+            let on_sel = self.hit_test(w).map(|id| self.selection.contains(&id)).unwrap_or(false);
+            let pivot = self
+                .items
+                .iter()
+                .filter(|i| self.selection.contains(&i.id) && !i.locked)
+                .map(|i| i.aabb())
+                .reduce(|a, b| a.union(b))
+                .map(|r| r.center());
+            self.touch_rotate = Some(match (on_sel, pivot) {
+                (true, Some(p)) => {
+                    self.checkpoint();
+                    Some(p)
+                }
+                _ => None,
+            });
         }
         match std::mem::take(&mut self.drag) {
             Drag::Draw { id } | Drag::Create { id, .. } => {
@@ -794,7 +847,19 @@ impl App {
             _ => {}
         }
         self.guides.clear();
-        self.offset -= mt.translation_delta / self.zoom;
+        if let Some(Some(pivot)) = self.touch_rotate {
+            let mv = mt.translation_delta / self.zoom;
+            let np = pivot + mv;
+            let sel = self.selection.clone();
+            for it in self.items.iter_mut().filter(|i| sel.contains(&i.id) && !i.locked) {
+                it.translate(mv);
+                it.rotate_about(np, mt.rotation_delta);
+            }
+            self.touch_rotate = Some(Some(np));
+            self.mark_dirty();
+        } else {
+            self.offset -= mt.translation_delta / self.zoom;
+        }
         ctx.request_repaint();
     }
 
@@ -995,6 +1060,7 @@ impl App {
         }
         ui.add_space(4.0);
         let z = self.zoom;
+        self.rotation_ui(ui, &sel, &first);
 
         if same_kind {
             match &first.kind {
@@ -1668,6 +1734,7 @@ impl App {
                     ("Modifier", &[
                         ("Glisser", "Déplacer (Maj : selon un axe, Alt : dupliquer)"),
                         ("Poignées", "Redimensionner (Maj : garder / libérer les proportions)"),
+                        ("Poignée ↻", "Tourner (Maj : crans de 15°) ; au doigt, deux doigts sur la sélection"),
                         ("Double-clic / Entrée", "Modifier le texte ; ouvrir un fichier ou un lien"),
                         ("Échap  /  Ctrl+Entrée", "Terminer la saisie"),
                         ("Flèches (Maj)", "Déplacer finement (×10)"),
@@ -2149,4 +2216,8 @@ fn paint_note_shape_icon(p: &egui::Painter, r: egui::Rect, shape: NoteShape, col
             p.circle_filled(pos2(sq.center().x, sq.top() + 1.5), 2.6, Color32::from_rgb(211, 47, 47));
         }
     }
+}
+
+fn items_rotated(app: &App, sel: &[u64]) -> bool {
+    app.items.iter().any(|i| sel.contains(&i.id) && i.rotation != 0.0)
 }

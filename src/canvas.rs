@@ -256,10 +256,42 @@ pub fn paint_path_arrow(painter: &Painter, pts: &[Pos2], color: Color32, w: f32,
     }
 }
 
+/// Tourne, autour de `center`, toutes les formes ajoutées au calque depuis l'indice `from`.
+/// egui ne sait pas tourner une forme quelconque : on la convertit en maillage
+/// (Mesh), que l'on tourne point par point. Textes et images compris.
+fn rotate_painted(ctx: &egui::Context, layer: egui::LayerId, (from, center, angle): (usize, Pos2, f32), clip: Rect) {
+    let ppp = ctx.pixels_per_point();
+    let opts = ctx.tessellation_options(|o| *o);
+    let tex = ctx.fonts(|f| f.font_image_resolution());
+    let mut tess = egui::epaint::Tessellator::new(ppp, opts, tex, Vec::new());
+    let rot = egui::emath::Rot2::from_angle(angle);
+    ctx.graphics_mut(|g| {
+        let list = g.entry(layer);
+        let end = list.next_idx().0;
+        for i in from..end {
+            list.mutate_shape(egui::layers::ShapeIdx(i), |cs| {
+                let shape = std::mem::replace(&mut cs.shape, Shape::Noop);
+                let mut mesh = Mesh::default();
+                tess.tessellate_shape(shape, &mut mesh);
+                mesh.rotate(rot, center);
+                cs.shape = Shape::mesh(mesh);
+                // une découpe faite pour l'élément droit couperait l'élément tourné :
+                // on ne garde que celle de l'ardoise
+                cs.clip_rect = clip;
+            });
+        }
+    });
+}
+
 pub const ANCHORS: [[f32; 2]; 4] = [[0.5, 0.0], [1.0, 0.5], [0.5, 1.0], [0.0, 0.5]];
 
 pub fn anchor_pos(r: Rect, a: [f32; 2]) -> Pos2 {
     pos2(r.min.x + a[0] * r.width(), r.min.y + a[1] * r.height())
+}
+
+/// Point d'ancrage d'un élément sur l'ardoise (rotation comprise).
+pub fn item_anchor(it: &Item, a: [f32; 2]) -> Pos2 {
+    it.to_world(anchor_pos(it.rect, a))
 }
 
 /// Couleur lisible pour un libellé posé sur un fond.
@@ -278,7 +310,8 @@ impl App {
     pub fn hit_test(&self, w: Pos2) -> Option<u64> {
         let tol = 6.0 / self.zoom;
         for it in self.items.iter().rev() {
-            if it.hidden || !it.rect.expand(tol).contains(w) {
+            // élément tourné : on teste le point ramené dans son repère droit
+            if it.hidden || !it.rect.expand(tol).contains(it.to_local(w)) {
                 continue;
             }
             match &it.kind {
@@ -305,7 +338,7 @@ impl App {
     }
 
     fn handles_for(&self, it: &Item) -> Vec<(usize, Pos2)> {
-        let sr = self.rect_to_screen(it.rect);
+        let r = it.rect;
         let list: &[usize] = match it.kind {
             Kind::Arrow { .. } => &[],
             Kind::Text { .. } | Kind::Table { .. } => &[0, 2, 3, 4, 6, 7],
@@ -315,9 +348,38 @@ impl App {
         list.iter()
             .map(|&h| {
                 let (dx, dy) = HANDLE_DIRS[h];
-                (h, pos2(sr.center().x + dx * sr.width() / 2.0, sr.center().y + dy * sr.height() / 2.0))
+                let local = pos2(r.center().x + dx * r.width() / 2.0, r.center().y + dy * r.height() / 2.0);
+                (h, self.to_screen(it.to_world(local)))
             })
             .collect()
+    }
+
+    /// Poignée de rotation : (position écran, pivot monde, angle de départ).
+    /// Au-dessus du milieu du bord haut de la sélection, dans le sens de l'élément.
+    pub fn rotate_handle(&self) -> Option<(Pos2, Pos2, f32)> {
+        if self.editing.is_some() || self.crop_mode || !matches!(self.tool, Tool::Select) {
+            return None;
+        }
+        let gap = if crate::layout::is_touch(&self.ctx) { 36.0 } else { 24.0 };
+        if let Some(it) = self.single_selected() {
+            if it.locked || matches!(it.kind, Kind::Arrow { .. }) {
+                return None;
+            }
+            let r = if it.rotates_as_box() { it.rect } else { it.aabb() };
+            let top = it.to_world(pos2(r.center().x, r.top()));
+            let up = it.to_world(pos2(r.center().x, r.top() - 1.0)) - top;
+            let p = self.to_screen(top) + up.normalized() * (gap + 2.0);
+            return Some((p, r.center(), if it.rotates_as_box() { it.rotation } else { 0.0 }));
+        }
+        let b = self.multi_bbox()?;
+        let sr = self.rect_to_screen(b).expand(4.0);
+        Some((pos2(sr.center().x, sr.top() - gap), b.center(), 0.0))
+    }
+
+    /// Contour écran d'un élément tourné, élargi de `pad` pixels.
+    fn outline(&self, it: &Item, pad: f32) -> Vec<Pos2> {
+        let r = it.rect.expand(pad / self.zoom);
+        [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].iter().map(|p| self.to_screen(it.to_world(*p))).collect()
     }
 
     /// Rectangle englobant de la sélection multiple (si redimensionnable).
@@ -330,7 +392,7 @@ impl App {
             if it.locked {
                 return None;
             }
-            r = Some(r.map_or(it.rect, |r| r.union(it.rect)));
+            r = Some(r.map_or(it.aabb(), |r| r.union(it.aabb())));
         }
         r
     }
@@ -363,11 +425,11 @@ impl App {
     pub fn snap_target(&self, w: Pos2, exclude: u64) -> Option<(u64, Option<[f32; 2]>)> {
         let tol = 10.0 / self.zoom;
         for it in self.items.iter().rev() {
-            if it.id == exclude || it.hidden || !it.linkable() || !it.rect.expand(tol).contains(w) {
+            if it.id == exclude || it.hidden || !it.linkable() || !it.rect.expand(tol).contains(it.to_local(w)) {
                 continue;
             }
             for a in ANCHORS {
-                if anchor_pos(it.rect, a).distance(w) * self.zoom < 14.0 {
+                if item_anchor(it, a).distance(w) * self.zoom < 14.0 {
                     return Some((it.id, Some(a)));
                 }
             }
@@ -378,11 +440,11 @@ impl App {
 
     /// Recalcule les extrémités des connecteurs reliés à des éléments.
     pub fn update_connectors(&mut self) {
-        let rects: HashMap<u64, (Rect, bool)> = self
+        let rects: HashMap<u64, (Rect, bool, f32)> = self
             .items
             .iter()
             .filter(|i| i.linkable())
-            .map(|i| (i.id, (i.rect, matches!(i.kind, Kind::Shape { shape, .. } if shape.is_round()))))
+            .map(|i| (i.id, (i.rect, matches!(i.kind, Kind::Shape { shape, .. } if shape.is_round()), i.rotation)))
             .collect();
         let mut updates = Vec::new();
         for (idx, it) in self.items.iter().enumerate() {
@@ -398,8 +460,8 @@ impl App {
             let refp = |l: &Option<Link>, free: Pos2| -> Pos2 {
                 match l {
                     Some(l) => {
-                        let (r, _) = rects[&l.id];
-                        l.anchor.map(|an| anchor_pos(r, an)).unwrap_or(r.center())
+                        let (r, _, rot) = rects[&l.id];
+                        l.anchor.map(|an| rotate_point(anchor_pos(r, an), r.center(), rot)).unwrap_or(r.center())
                     }
                     None => free,
                 }
@@ -410,18 +472,31 @@ impl App {
             // renvoie le point d'accroche et la normale de sortie réellement utilisée
             let resolve = |l: &Option<Link>, free: Pos2, toward: Pos2| -> (Pos2, Option<[f32; 2]>) {
                 let Some(l) = l else { return (free, None) };
-                let (r, round) = rects[&l.id];
+                let (r, round, rot) = rects[&l.id];
+                // calcul dans le repère droit de l'élément, puis retour sur l'ardoise
+                let c = r.center();
+                let toward = rotate_point(toward, c, -rot);
+                let back = |p: Pos2| rotate_point(p, c, rot);
+                let back_n = |n: Vec2| {
+                    let q = rotate_point(pos2(n.x, n.y), Pos2::ZERO, rot);
+                    [q.x, q.y]
+                };
                 if let Some(an) = l.anchor {
                     let p = anchor_pos(r, an);
                     let n = end_normal(Some(an), p, toward);
-                    return (p + n * gap, Some([n.x, n.y]));
+                    let nn = back_n(n);
+                    return (back(p + n * gap), Some(nn));
                 }
                 if *route != Route::Straight {
                     let n = end_normal(None, r.center(), toward);
                     let p = pos2(r.center().x + n.x * r.width() / 2.0, r.center().y + n.y * r.height() / 2.0);
-                    return (p + n * gap, Some([n.x, n.y]));
+                    let nn = back_n(n);
+                    return (back(p + n * gap), Some(nn));
                 }
-                (boundary_point(r, round, toward, gap), None)
+                if rot == 0.0 {
+                    return (boundary_point(r, round, toward, gap), None);
+                }
+                (back(boundary_point(r, round, toward, gap)), None)
             };
             let (pa, nna) = resolve(&la2, *a, rb);
             let (pb, nnb) = resolve(&lb2, *b, ra);
@@ -578,7 +653,8 @@ impl App {
             let (scroll, zd, mods, pos) =
                 ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers, i.pointer.hover_pos()));
             if let Some(p) = pos {
-                let mut f = zd;
+                // deux doigts sur la sélection : on la tourne, l'ardoise ne zoome pas
+                let mut f = if matches!(self.touch_rotate, Some(Some(_))) { 1.0 } else { zd };
                 if mods.shift && scroll.x != 0.0 && scroll.y == 0.0 {
                     self.offset.x -= scroll.x / self.zoom;
                 } else if scroll.y != 0.0 {
@@ -642,6 +718,11 @@ impl App {
                                     1 | 5 => CursorIcon::ResizeVertical,
                                     _ => CursorIcon::ResizeHorizontal,
                                 });
+                            }
+                        }
+                        if let Some((hp, _, _)) = self.rotate_handle() {
+                            if hp.distance(p) < crate::layout::handle_hit(&self.ctx) + 2.0 {
+                                cursor = Some(CursorIcon::Grab);
                             }
                         }
                         self.hovered = self.hit_test(w);
@@ -730,7 +811,7 @@ impl App {
                         let target = self.snap_target(w, 0);
                         let la = target.map(|(id, anchor)| Link { id, anchor });
                         let a0 = match target {
-                            Some((tid, Some(an))) => anchor_pos(self.item(tid).unwrap().rect, an),
+                            Some((tid, Some(an))) => item_anchor(self.item(tid).unwrap(), an),
                             _ => w,
                         };
                         let id = self.push_item(
@@ -883,6 +964,16 @@ impl App {
     }
 
     fn begin_select_drag(&mut self, origin: Pos2, w: Pos2, mods: egui::Modifiers) {
+        // Poignée de rotation
+        if let Some((hp, pivot, base)) = self.rotate_handle() {
+            if hp.distance(origin) < crate::layout::handle_hit(&self.ctx) + 2.0 {
+                self.checkpoint();
+                let orig: Vec<Item> = self.items.iter().filter(|i| self.selection.contains(&i.id) && !i.locked).cloned().collect();
+                let v = w - pivot;
+                self.drag = Drag::Rotate { pivot, start_angle: v.y.atan2(v.x), base, orig };
+                return;
+            }
+        }
         // Poignées de la sélection multiple
         for (h, hp) in self.multi_handles() {
             if hp.distance(origin) < crate::layout::handle_hit(&self.ctx) {
@@ -1006,11 +1097,22 @@ impl App {
                 self.ctx.set_cursor_icon(CursorIcon::Grabbing);
             }
             Drag::Resize { id, handle, orig, start } => {
-                let d = w - *start;
+                // élément tourné : le déplacement est ramené dans son repère droit
+                let rot = if orig.rotates_as_box() { orig.rotation } else { 0.0 };
+                let d = rotate_point((w - *start).to_pos2(), Pos2::ZERO, -rot).to_vec2();
+                // garde le bord opposé immobile sur l'ardoise malgré la rotation
+                let fix = |nr: Rect| -> Rect {
+                    if rot == 0.0 {
+                        return nr;
+                    }
+                    let dc = nr.center() - orig.rect.center();
+                    nr.translate(rotate_point(dc.to_pos2(), Pos2::ZERO, rot).to_vec2() - dc)
+                };
                 let min = 8.0 / zoom;
                 let crop = self.crop_mode && matches!(orig.kind, Kind::Image { .. });
                 if crop {
                     let (nr, nuv) = crop_resize(orig, *handle, d, min);
+                    let nr = fix(nr);
                     if let Some(it) = self.item_mut(*id) {
                         it.rect = nr;
                         if let Kind::Image { uv, .. } = &mut it.kind {
@@ -1025,7 +1127,7 @@ impl App {
                         Kind::Text { .. } | Kind::Table { .. } => hx != 0.0 && hy != 0.0,
                         _ => mods.shift,
                     };
-                    let nr = resize_rect(orig.rect, *handle, d, keep, min);
+                    let nr = fix(resize_rect(orig.rect, *handle, d, keep, min));
                     let orig_c = orig.clone();
                     if matches!(orig.kind, Kind::Table { .. }) && hy != 0.0 {
                         let scaled = Item::scaled(&orig_c, orig_c.rect, nr);
@@ -1044,6 +1146,25 @@ impl App {
                         }
                     }
                 }
+                self.mark_dirty();
+            }
+            Drag::Rotate { pivot, start_angle, base, orig } => {
+                let v = w - *pivot;
+                let mut delta = v.y.atan2(v.x) - *start_angle;
+                if mods.shift {
+                    // crans de 15° sur l'angle final
+                    let step = 15f32.to_radians();
+                    delta = ((*base + delta) / step).round() * step - *base;
+                }
+                let (pv, list) = (*pivot, orig.clone());
+                for o in list {
+                    let mut n = o.clone();
+                    n.rotate_about(pv, delta);
+                    if let Some(it) = self.item_mut(o.id) {
+                        *it = n;
+                    }
+                }
+                self.ctx.set_cursor_icon(CursorIcon::Grabbing);
                 self.mark_dirty();
             }
             Drag::ResizeMulti { handle, orig, bbox, start } => {
@@ -1072,7 +1193,7 @@ impl App {
                 let (eb, aid) = (*end_b, *id);
                 let target = if mods.command { None } else { self.snap_target(w, aid) };
                 self.snap_hint = target;
-                let tpos = target.and_then(|(tid, an)| an.map(|an| anchor_pos(self.item(tid).unwrap().rect, an)));
+                let tpos = target.and_then(|(tid, an)| an.map(|an| item_anchor(self.item(tid).unwrap(), an)));
                 if let Some(it) = self.item_mut(aid) {
                     if let Kind::Arrow { a, b, la, lb, .. } = &mut it.kind {
                         let link = target.map(|(tid, anchor)| Link { id: tid, anchor });
@@ -1093,7 +1214,7 @@ impl App {
                 let band = Rect::from_two_pos(*start, *cur);
                 let mut sel = base.clone();
                 for it in &self.items {
-                    if !it.locked && !it.hidden && band.intersects(it.rect) && !sel.contains(&it.id) {
+                    if !it.locked && !it.hidden && band.intersects(it.aabb()) && !sel.contains(&it.id) {
                         // Pour les traits, il faut qu'ils soient vraiment dans la zone
                         let inside = match &it.kind {
                             Kind::Arrow { a, b, .. } => band.contains(*a) || band.contains(*b) || band.contains(a.lerp(*b, 0.5)),
@@ -1118,7 +1239,7 @@ impl App {
                         _ => true,
                     });
                     self.snap_hint = target;
-                    let tpos = target.and_then(|(tid, an)| an.map(|an| anchor_pos(self.item(tid).unwrap().rect, an)));
+                    let tpos = target.and_then(|(tid, an)| an.map(|an| item_anchor(self.item(tid).unwrap(), an)));
                     if let Some(it) = self.item_mut(aid) {
                         if let Kind::Arrow { a, b, lb, .. } = &mut it.kind {
                             *lb = target.map(|(tid, anchor)| Link { id: tid, anchor });
@@ -1629,12 +1750,23 @@ impl App {
         let sub_text = if self.dark { Color32::from_gray(160) } else { Color32::from_gray(110) };
         let shadow = Shadow { offset: [0, 2], blur: 10, spread: 0, color: Color32::from_black_alpha(if self.dark { 90 } else { 38 }) };
 
+        // Éléments tournés : on les dessine droits, puis on tourne les formes produites
+        // (voir rotate_painted). `pending` = (premier indice, centre, angle) à traiter.
+        let layer = painter.layer_id();
+        let mut pending: Option<(usize, Pos2, f32)> = None;
         for it in &self.items {
+            if let Some(p) = pending.take() {
+                rotate_painted(&self.ctx, layer, p, self.canvas);
+            }
             let sr = self.rect_to_screen(it.rect);
-            if it.hidden || !sr.intersects(view) {
+            if it.hidden || !self.rect_to_screen(it.aabb()).intersects(view) {
                 continue;
             }
             let editing = self.editing == Some(it.id);
+            if it.rotation != 0.0 && !editing {
+                let from = self.ctx.graphics_mut(|g| g.entry(layer).next_idx().0);
+                pending = Some((from, sr.center(), it.rotation));
+            }
             match &it.kind {
                 Kind::Image { asset, uv, opacity, border } => {
                     let tint = Color32::WHITE.gamma_multiply(*opacity);
@@ -1861,6 +1993,9 @@ impl App {
                 }
             }
         }
+        if let Some(p) = pending.take() {
+            rotate_painted(&self.ctx, layer, p, self.canvas);
+        }
         for (id, h) in height_updates {
             if let Some(it) = self.item_mut(id) {
                 it.rect.set_height(h);
@@ -1884,7 +2019,11 @@ impl App {
             if !self.selection.contains(&h) && matches!(self.drag, Drag::None) {
                 if let Some(it) = self.item(h) {
                     if !matches!(it.kind, Kind::Arrow { .. } | Kind::Pen { .. }) {
-                        painter.rect_stroke(self.rect_to_screen(it.rect).expand(2.0), 3.0, Stroke::new(1.0, ACCENT.gamma_multiply(0.5)), StrokeKind::Outside);
+                        if it.rotation != 0.0 {
+                            painter.add(Shape::closed_line(self.outline(it, 3.0), Stroke::new(1.0, ACCENT.gamma_multiply(0.5))));
+                        } else {
+                            painter.rect_stroke(self.rect_to_screen(it.rect).expand(2.0), 3.0, Stroke::new(1.0, ACCENT.gamma_multiply(0.5)), StrokeKind::Outside);
+                        }
                     }
                 }
             }
@@ -1908,7 +2047,11 @@ impl App {
                     }
                 }
                 _ => {
-                    painter.rect_stroke(sr.expand(2.0), 3.0, Stroke::new(1.6, ACCENT), StrokeKind::Outside);
+                    if it.rotation != 0.0 {
+                        painter.add(Shape::closed_line(self.outline(it, 3.0), Stroke::new(1.6, ACCENT)));
+                    } else {
+                        painter.rect_stroke(sr.expand(2.0), 3.0, Stroke::new(1.6, ACCENT), StrokeKind::Outside);
+                    }
                     if single && !it.locked && self.editing.is_none() {
                         let crop = self.crop_mode && matches!(it.kind, Kind::Image { .. });
                         for (_, hp) in self.handles_for(it) {
@@ -1926,7 +2069,7 @@ impl App {
                 }
             }
             if it.locked {
-                let p = pos2(sr.right() - 4.0, sr.top() - 4.0);
+                let p = if it.rotation != 0.0 { self.outline(it, -2.0)[1] } else { pos2(sr.right() - 4.0, sr.top() - 4.0) };
                 painter.circle_filled(p, 10.0, ACCENT);
                 painter.text(p, Align2::CENTER_CENTER, "🔒", FontId::proportional(11.0), Color32::WHITE);
             }
@@ -1956,6 +2099,36 @@ impl App {
                 }
             }
         }
+        // poignée de rotation
+        if matches!(self.drag, Drag::None | Drag::Rotate { .. }) {
+            if let Some((hp, _, _)) = self.rotate_handle() {
+                let anchor = if let Some(it) = self.single_selected() {
+                    let r = if it.rotates_as_box() { it.rect } else { it.aabb() };
+                    self.to_screen(it.to_world(pos2(r.center().x, r.top())))
+                } else {
+                    let b = self.multi_bbox().map(|b| self.rect_to_screen(b).expand(4.0));
+                    b.map(|b| pos2(b.center().x, b.top())).unwrap_or(hp)
+                };
+                let rad = if crate::layout::is_touch(&self.ctx) { 11.0 } else { 7.0 };
+                painter.line_segment([anchor, hp], Stroke::new(1.2, ACCENT));
+                painter.circle(hp, rad, Color32::WHITE, Stroke::new(1.6, ACCENT));
+                painter.text(hp, Align2::CENTER_CENTER, "↻", FontId::proportional(rad * 1.5), ACCENT);
+            }
+        }
+        if let Drag::Rotate { orig, .. } = &self.drag {
+            // angle courant affiché près du pointeur
+            if let (Some(p), Some(o)) = (self.ctx.pointer_latest_pos(), orig.first()) {
+                if orig.len() == 1 && o.rotates_as_box() {
+                    let deg = self.item(o.id).map(|i| i.rotation.to_degrees()).unwrap_or(0.0);
+                    let txt = format!("{:.0}°", deg);
+                    let at = p + vec2(18.0, -18.0);
+                    let g = painter.layout_no_wrap(txt, FontId::proportional(12.0), Color32::WHITE);
+                    let r = Rect::from_center_size(at, g.size() + vec2(10.0, 4.0));
+                    painter.rect_filled(r, 4.0, ACCENT);
+                    painter.galley(r.min + vec2(5.0, 2.0), g, Color32::WHITE);
+                }
+            }
+        }
         // repères d'alignement
         let guide = Color32::from_rgb(233, 30, 99);
         for g in &self.guides {
@@ -1979,7 +2152,7 @@ impl App {
                     painter.rect_stroke(sr.expand(3.0), 4.0, Stroke::new(2.0, green), StrokeKind::Outside);
                 }
                 for a in ANCHORS {
-                    let p = self.to_screen(anchor_pos(t.rect, a));
+                    let p = self.to_screen(item_anchor(t, a));
                     let active = anchor == Some(a);
                     painter.circle(p, if active { 6.5 } else { 4.5 }, if active { green } else { Color32::WHITE }, Stroke::new(1.5, green));
                 }

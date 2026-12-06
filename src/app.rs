@@ -239,6 +239,9 @@ pub enum Drag {
     Draw { id: u64 },
     /// Gomme en cours : dernier point (monde) et « quelque chose a été effacé ».
     Erase { last: Pos2, changed: bool },
+    /// Rotation de la sélection autour de `pivot` (monde). `base` = angle de départ
+    /// de l'élément seul, pour les crans de 15° avec Maj.
+    Rotate { pivot: Pos2, start_angle: f32, base: f32, orig: Vec<Item> },
 }
 
 /// Ardoise d'un onglet inactif. Les données de l'onglet actif vivent dans `App`
@@ -365,6 +368,9 @@ pub struct App {
     pub touch_mode: bool,
     /// Le mode tactile a déjà été proposé automatiquement (premier contact tactile).
     pub touch_auto_done: bool,
+    /// Geste à deux doigts en cours : `Some(Some(pivot))` = rotation de la sélection,
+    /// `Some(None)` = défilement de l'ardoise.
+    pub touch_rotate: Option<Option<Pos2>>,
     /// Format courant de la fenêtre (ordinateur / tablette / téléphone).
     pub form: crate::layout::FormFactor,
     /// Panneau des propriétés replié (tablette / téléphone).
@@ -470,6 +476,7 @@ impl App {
             show_props: true,
             touch_mode: crate::layout::touch_default(),
             touch_auto_done: false,
+            touch_rotate: None,
             form: crate::layout::FormFactor::Desktop,
             props_collapsed: false,
             library_search: String::new(),
@@ -611,9 +618,9 @@ impl App {
     pub fn content_bounds(&self) -> Option<Rect> {
         let mut it = self.items.iter().filter(|i| !i.hidden);
         let first = it.next()?;
-        let mut r = first.rect;
+        let mut r = first.aabb();
         for i in it {
-            r = r.union(i.rect);
+            r = r.union(i.aabb());
         }
         Some(r)
     }
@@ -723,7 +730,7 @@ impl App {
 
     pub fn push_item(&mut self, rect: Rect, kind: Kind) -> u64 {
         let id = self.new_id();
-        let mut it = Item { id, rect, kind, locked: false, group: None, hidden: false, name: None };
+        let mut it = Item { id, rect, kind, locked: false, group: None, hidden: false, name: None, rotation: 0.0 };
         it.refresh_bounds();
         self.items.push(it);
         id

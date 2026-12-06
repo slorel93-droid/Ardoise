@@ -1,0 +1,100 @@
+# Ardoise — tableau blanc infini (Windows)
+
+`Ardoise.exe` est autonome : aucune installation, aucune DLL à fournir. Windows 10 ou 11 (64 bits).
+
+## Prise en main
+- **Coller** (Ctrl+V) : image (capture Win+Maj+S, image copiée d'un navigateur…), texte, lien web, fichiers copiés dans l'explorateur.
+- **Glisser-déposer** : images, PDF (aperçu de la page avec ◀ ▶ pour feuilleter), n'importe quel fichier ou dossier (miniature Windows). Double-clic sur une carte → ouvre le fichier avec son application.
+- **Double-clic dans le vide** → zone de texte. Double-clic sur une forme ou une note → écrire dedans.
+- **Outils** (barre de gauche ou touches) : V sélection, H main, T texte, N note, R rectangle, O ellipse, D losange, A flèche, L ligne, P crayon, M surligneur, I pictogrammes, Ctrl+K lien.
+- **Navigation** : molette = zoom, clic molette / clic droit glissé / Espace+glisser = déplacement, Ctrl+1 = tout afficher, mini-carte en bas à droite.
+- **Images** : poignées (proportions gardées, Maj = libre), rognage, rotation, opacité, taille réelle, copier / enregistrer.
+- **Divers** : Alt+glisser duplique, flèches du clavier pour ajuster, alignement / répartition en multi-sélection, verrouillage (Ctrl+L), annuler/rétablir, thème sombre, menu clic droit partout. F1 = tous les raccourcis.
+
+## Nouveautés v2
+- **Bibliothèque de formes** (bouton à gauche ou touche I, avec recherche) : formes de base, organigramme, flèches pleines, UML, **réseau & informatique** (serveur, baie, pare-feu, routeur, commutateur, borne Wi-Fi, base de données, NAS, VM, conteneurs, utilisateurs, onduleur…) et pictogrammes. Cliquer ou glisser sur l'ardoise. Formes vectorielles : couleurs, contour, libellé modifiables.
+- **Connecteurs accrochés** : avec la flèche (A) ou le connecteur coudé (C), partez d'un élément et relâchez sur un autre. Les points verts sont des ancrages fixes. La flèche suit quand on déplace les éléments. Tracé droit, coudé ou courbe. Ctrl pendant le glisser = sans accroche.
+- **Repères d'alignement** magnétiques (lignes roses) en déplaçant (désactivables dans Affichage).
+- **Groupes** : Ctrl+G / Ctrl+Maj+G. Un clic dans un groupe sélectionné isole l'élément. Redimensionnement d'une sélection multiple par ses poignées.
+- **Tableaux** : coller des cellules copiées dans Excel (Ctrl+V) crée un tableau modifiable. Double-clic ou saisie directe dans une cellule, Tab / Entrée pour avancer (une ligne est ajoutée à la fin), flèches pour naviguer, Suppr pour vider, bord de colonne à glisser. Lignes/colonnes à ajouter/supprimer, en-tête, couleurs. « Copier pour Excel » pour le recoller dans Excel. Import direct d'un classeur .xlsx/.xls/.ods/.csv (menu Insérer ou clic droit sur une carte fichier Excel).
+- **Impression** (Ctrl+P) : toute l'ardoise, la sélection ou la vue, ajustée sur une page avec orientation automatique ; « Microsoft Print to PDF » pour un PDF. L'export PNG (Ctrl+E) est maintenant en haute définition.
+
+## Nouveautés v1.5
+
+- **Correction** : en dézoomant puis en rezoomant, une note (ou un texte) pouvait changer de forme
+  et son texte passer à la ligne autrement. Cause : les retours à la ligne et la hauteur étaient
+  recalculés à l'écran avec une taille de police arrondie ; dézoomé, le texte prenait plus de lignes
+  et la note grandissait sans jamais rétrécir. Ils sont maintenant calculés une seule fois à 100 % :
+  le zoom ne modifie plus jamais l'ardoise. (Les notes déjà déformées se redimensionnent à la main.)
+- Correction : avec un élément sélectionné, un zoom très fort ou très faible pouvait changer la taille
+  de son texte (curseur « Taille » ramené dans sa plage).
+- **Styles de texte** pour les textes et les notes (panneau de droite) : modèles *Titre*,
+  *Sous-titre*, *Normal*, *Petit* ; **G**ras (Ctrl+B), *Italique* (Ctrl+I), Souligné (Ctrl+U),
+  Barré (Ctrl+Maj+X) ; alignement gauche / centré / droite. Le style s'applique à tout le texte
+  de l'élément, aussi pendant la saisie.
+
+## Nouveautés v1.4.1
+
+- **⏺ Filmer l'ardoise** (barre de gauche, sous 📷, ou **F9**) : filme directement la zone de dessin,
+  sans réduire Ardoise. Après 3 s, dessinez, utilisez le laser (K) et parlez : tout est enregistré
+  (MP4 + micro). **F9** ou le bouton ■ arrête. Pendant l'enregistrement, les panneaux latéraux restent
+  fixes pour que la zone filmée ne change pas de taille ; si vous déplacez la fenêtre, la zone suit.
+- La capture 📷 → « Vidéo » reste disponible pour filmer une autre zone de l'écran (Creo, PDF…),
+  avec un bouton « Filmer l'ardoise ».
+
+## Nouveautés v1.4
+
+- **Pointeur laser** (barre de gauche, sous le surligneur, ou touche **K**) : pour les réunions. Un point
+  lumineux suit la souris ; en maintenant le clic, il laisse une traînée qui s'efface toute seule.
+  Rien n'est ajouté à l'ardoise. Couleur au choix dans le panneau de droite.
+- **Vidéo** (capture 📷 / F8 → « ⏺ Vidéo ») : tracez la zone à filmer (ou « Écran entier »), sur
+  n'importe quel écran. L'enregistrement démarre après 3 s ; une barre en haut d'Ardoise affiche le
+  chrono, le niveau du micro, Pause, Arrêter et Annuler. **F9 arrête l'enregistrement même depuis une
+  autre application** (Creo, PDF…).
+  La vidéo (MP4 H.264, avec votre voix si « Micro » est coché) est enregistrée dans
+  **Vidéos\Ardoise** et posée sur l'ardoise : double-clic pour la lire, « Dans l'explorateur » pour
+  l'envoyer à un client. Utilise Media Foundation, intégré à Windows 10/11 (éditions « N » : installer
+  le Media Feature Pack).
+- Astuce : filmez l'ardoise en utilisant le laser pour expliquer un schéma.
+
+## Nouveautés v1.3
+
+- **Copier du texte** : Ctrl+C / Ctrl+X dans une note, un texte ou une cellule en cours d'édition copie
+  bien le texte sélectionné (avant, rien n'arrivait dans le presse-papiers).
+- **Capture sur plusieurs écrans** : la capture (📷 / F8) photographie tous les écrans. En haut, choisissez
+  « Écran 1 », « Écran 2 »… ou « Tous » (touche Tab pour passer de l'un à l'autre). Au départ, c'est
+  l'écran où se trouve la souris.
+- **Extraire le texte (OCR)** : dans la barre de capture, choisissez « 🔤 Texte » puis tracez la zone :
+  le texte reconnu est inséré sur l'ardoise et copié dans le presse-papiers. Sur une image déjà posée :
+  bouton « 🔤 Extraire le texte » (panneau de droite ou clic droit). Utilise la reconnaissance de texte
+  intégrée à Windows 10/11, avec les langues installées dans Windows (rien à télécharger).
+
+## Nouveautés v1.2
+
+- **📷 Capture d'écran** (barre de gauche, ou **F8**, ou menu Insérer) : Ardoise se réduit, photographie
+  l'écran, puis vous tracez la zone à garder à la souris. Dès que vous relâchez, la zone est insérée
+  automatiquement sur l'ardoise comme une image (annulable avec Ctrl+Z).
+  « Écran entier » prend tout l'écran ; Échap annule. Avec plusieurs écrans, c'est l'écran où se trouve
+  la fenêtre d'Ardoise qui est capturé.
+
+## Nouveautés v1.1
+- **Écran d'accueil** (comme PowerPoint) au lancement : *Nouvelle ardoise*, *Ouvrir…*, *Reprendre la session* (les onglets laissés ouverts) et la liste des **récents** avec recherche. Bouton 🏠 en haut à gauche pour y revenir.
+- **Onglets** : chaque ardoise s'ouvre dans son onglet. Ctrl+T / Ctrl+N nouvel onglet, Ctrl+W fermer, Ctrl+Tab / Ctrl+Maj+Tab pour passer de l'un à l'autre, clic molette sur un onglet pour le fermer. Le point bleu signale des modifications non enregistrées. Copier-coller entre onglets (images comprises).
+- **Une seule fenêtre** : double-cliquer sur un `.ardoise` alors qu'Ardoise est déjà ouverte l'ajoute en onglet dans la fenêtre existante.
+- **Calques** (comme Photoshop) : après une sélection (cadre de sélection ou clic), la section « Calques de la sélection » du panneau de droite liste les éléments du premier plan à l'arrière-plan. F7 ouvre le panneau **Calques** de toute l'ardoise.
+  - 👁 œil : masquer / afficher un élément (un élément masqué n'est ni affiché, ni cliquable, ni imprimé).
+  - 🔒 cadenas : verrouiller.
+  - glisser une ligne : changer l'ordre d'empilement ; ⏶ ⏷ monter / descendre d'un niveau (Ctrl+PgPréc / Ctrl+PgSuiv), ⏫ ⏬ premier plan / arrière-plan.
+  - double-clic sur le nom : renommer le calque.
+  - Ctrl+H masque la sélection, Ctrl+Maj+H réaffiche tout.
+- Correction : la sélection au cadre ne se bloque plus en touchant un élément.
+
+## Fichiers
+- Ctrl+S enregistre un fichier `.ardoise` (zip : JSON + images intégrées). Les fichiers/PDF sont des **liens** vers leur emplacement : s'ils sont déplacés, la carte indique « Fichier introuvable ».
+- Les onglets ouverts sont sauvegardés automatiquement (toutes les 15 s, en changeant d'onglet et à la fermeture) dans `%APPDATA%\Ardoise\onglets\`. Au lancement, « Reprendre la session » les rouvre.
+- Si on ne reprend pas la session, les ardoises **non enregistrées** ne sont pas perdues : elles passent dans `%APPDATA%\Ardoise\recuperation\` et apparaissent sur l'écran d'accueil (« Ardoises récupérées »).
+- Ctrl+E exporte tout le contenu en PNG.
+
+## Recompiler
+Rust stable ≥ 1.89 : `cargo build --release` (sous Windows, cible MSVC ou GNU). L'exécutable est dans `target\release\ardoise.exe`.
+Le rendu des PDF utilise l'API native `Windows.Data.Pdf` ; les miniatures viennent du shell Windows.

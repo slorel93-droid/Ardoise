@@ -173,6 +173,9 @@ pub enum Kind {
         na: Option<[f32; 2]>,
         #[serde(default)]
         nb: Option<[f32; 2]>,
+        /// Cote (mesure) : la ligne affiche sa longueur réelle.
+        #[serde(default)]
+        dim: Option<Dim>,
     },
     Pen {
         points: Vec<Pos2>,
@@ -203,6 +206,49 @@ pub enum Kind {
         stripes: bool,
         accent: Color32,
     },
+    /// Dessin DWG / DXF. Le fichier d'origine est dans les ressources (`asset`) ;
+    /// `rect` = emprise du dessin sur l'ardoise (proportions conservées).
+    Cad {
+        asset: u64,
+        /// Empreinte du fichier (clé du cache de conversion, voir cad.rs).
+        key: u64,
+        /// Nom du fichier d'origine.
+        name: String,
+        /// Taille de l'emprise en unités du dessin.
+        size: [f32; 2],
+        /// Unité du dessin (« mm », « m »…).
+        unit: String,
+        /// Calques masqués (noms).
+        hidden_layers: Vec<String>,
+        /// Tout dessiner à l'encre (noir / blanc) au lieu des couleurs d'origine.
+        mono: bool,
+        /// Épaisseur des traits à l'écran (px).
+        line_px: f32,
+    },
+}
+
+/// Repère CAO de l'ardoise, gardé quand un dessin est décomposé en éléments :
+/// point de l'ardoise `w` → dessin : x = origin.x + (w.x − at.x)·scale, y = origin.y − (w.y − at.y)·scale.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct CadFrame {
+    pub origin: [f64; 2],
+    pub at: [f32; 2],
+    pub scale: f64,
+    pub unit: String,
+}
+
+/// Cote : longueur mesurée entre `a` et `b` d'une flèche / ligne.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Dim {
+    /// Dessin CAO de référence : son échelle donne la longueur réelle.
+    pub cad: Option<u64>,
+    /// Unités réelles par unité d'ardoise (utilisé sans dessin de référence).
+    pub scale: f32,
+    pub unit: String,
+    /// Décimales affichées.
+    pub decimals: u8,
+    /// Taille du texte (unités ardoise).
+    pub size: f32,
 }
 
 fn yes() -> bool {
@@ -338,6 +384,7 @@ impl Item {
             Kind::Text { .. } => "Texte",
             Kind::Note { .. } => "Note",
             Kind::Shape { .. } => "Forme",
+            Kind::Arrow { dim: Some(_), .. } => "Cote",
             Kind::Arrow { start, end, .. } => {
                 if *start == Head::None && *end == Head::None {
                     "Ligne"
@@ -350,6 +397,7 @@ impl Item {
             Kind::File { .. } => "Fichier",
             Kind::Link { .. } => "Lien",
             Kind::Table { .. } => "Tableau",
+            Kind::Cad { .. } => "Dessin DWG",
         }
     }
 
@@ -362,7 +410,11 @@ impl Item {
                 for p in &path {
                     r.extend_with(*p);
                 }
-                self.rect = r.expand(width.max(2.0) * 2.0);
+                let pad = match &self.kind {
+                    Kind::Arrow { dim: Some(d), .. } => d.size * 1.8,
+                    _ => 0.0,
+                };
+                self.rect = r.expand(width.max(2.0) * 2.0 + pad);
             }
             Kind::Table { col_w, row_h, .. } => {
                 let w: f32 = col_w.iter().sum();
@@ -439,10 +491,17 @@ impl Item {
         let mut it = orig.clone();
         it.rect = Rect::from_min_max(m(orig.rect.min), m(orig.rect.max));
         match &mut it.kind {
-            Kind::Arrow { a, b, width, .. } => {
+            Kind::Arrow { a, b, width, dim, .. } => {
                 *a = m(*a);
                 *b = m(*b);
                 *width *= s;
+                if let Some(d) = dim {
+                    d.size *= s;
+                    // la longueur réelle ne change pas avec le zoom de la sélection
+                    if d.cad.is_none() {
+                        d.scale /= s.max(1e-6);
+                    }
+                }
             }
             Kind::Pen { points, width, .. } => {
                 for p in points.iter_mut() {
@@ -498,6 +557,7 @@ impl Item {
             Kind::Link { title, url } => if title.is_empty() { url.clone() } else { short(title) },
             Kind::Icon { glyph, .. } => glyph.clone(),
             Kind::Table { cells, .. } => format!("{} × {}", cells.len(), cells.first().map(|r| r.len()).unwrap_or(0)),
+            Kind::Cad { name, .. } => name.clone(),
             _ => String::new(),
         };
         if detail.is_empty() { self.kind_name().to_string() } else { detail }
@@ -516,6 +576,7 @@ impl Item {
             Kind::File { .. } => "📄".into(),
             Kind::Link { .. } => "🔗".into(),
             Kind::Table { .. } => "▦".into(),
+            Kind::Cad { .. } => "📐".into(),
         }
     }
 
@@ -536,6 +597,9 @@ pub struct BoardFile {
     /// Modifications non enregistrées dans `source_path` (copies de session).
     #[serde(default)]
     pub dirty: bool,
+    /// Repère CAO (dessin DWG décomposé), pour l'export DWG / DXF.
+    #[serde(default)]
+    pub cad_frame: Option<CadFrame>,
 }
 
 pub struct LoadedBoard {
@@ -557,7 +621,7 @@ pub fn save_board(path: &Path, file: &BoardFile, assets: &HashMap<u64, Arc<Vec<u
 
         let mut used = std::collections::HashSet::new();
         for it in &file.items {
-            if let Kind::Image { asset, .. } = it.kind {
+            if let Kind::Image { asset, .. } | Kind::Cad { asset, .. } = it.kind {
                 used.insert(asset);
             }
         }

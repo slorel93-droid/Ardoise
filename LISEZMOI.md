@@ -11,6 +11,13 @@
 - **Images** : poignées (proportions gardées, Maj = libre), rognage, rotation, opacité, taille réelle, copier / enregistrer.
 - **Divers** : Alt+glisser duplique, flèches du clavier pour ajuster, alignement / répartition en multi-sélection, verrouillage (Ctrl+L), annuler/rétablir, thème sombre, menu clic droit partout. F1 = tous les raccourcis.
 
+## Dessins DWG / DXF
+- **Insérer** : menu Insérer → « Dessin DWG / DXF… », bouton « + », glisser-déposer un .dwg / .dxf, ou « Ouvrir avec » Ardoise. DWG R12 à 2018+ et DXF (ASCII ou binaire), sans AutoCAD ni logiciel à installer. Sur tablette : copiez les fichiers dans Documents/Ardoise, ils apparaissent dans « + » → « Dessin DWG / DXF ».
+- **Le dessin est vectoriel** : zoom sans perte, couleurs d'origine (ou tout en noir), épaisseur des traits, **calques** à afficher ou masquer dans le panneau Propriétés. On peut écrire, dessiner, ajouter des notes et des formes par-dessus.
+- **Cote (Q)** : glissez d'un point à l'autre, la longueur réelle s'affiche à l'échelle du dessin (unité lue dans le fichier, modifiable). Les extrémités s'accrochent aux extrémités, milieux, centres et quadrants (carré vert) ; la ligne (L) et la flèche (A) aussi. Maj = horizontal / vertical / 45°, Ctrl = sans accroche. L'outil reste actif pour enchaîner les cotes.
+- **Décomposer en éléments** (Propriétés ou clic droit) : les calques visibles deviennent des lignes, traits, cercles et textes de l'ardoise, modifiables un par un (groupés, nommés d'après leur calque). Ctrl+Z pour revenir.
+- **Exporter en DWG / DXF** (menu Fichier ou Propriétés) : on repart du fichier d'origine, intact, et les annotations de l'ardoise y sont ajoutées dans les coordonnées du dessin (calque ARDOISE, cotes sur ARDOISE_COTES). Images, fichiers et tableaux ne sont pas exportés.
+
 ## Nouveautés v2
 - **Bibliothèque de formes** (bouton à gauche ou touche I, avec recherche) : formes de base, organigramme, flèches pleines, UML, **réseau & informatique** (serveur, baie, pare-feu, routeur, commutateur, borne Wi-Fi, base de données, NAS, VM, conteneurs, utilisateurs, onduleur…) et pictogrammes. Cliquer ou glisser sur l'ardoise. Formes vectorielles : couleurs, contour, libellé modifiables.
 - **Connecteurs accrochés** : avec la flèche (A) ou le connecteur coudé (C), partez d'un élément et relâchez sur un autre. Les points verts sont des ancrages fixes. La flèche suit quand on déplace les éléments. Tracé droit, coudé ou courbe. Ctrl pendant le glisser = sans accroche.

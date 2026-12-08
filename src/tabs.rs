@@ -20,7 +20,7 @@ impl App {
         swap_fields!(
             self, d, items, next_id, assets, previews, pending_previews, missing, offset, zoom, need_center, selection, drag,
             editing, edit_focus, crop_mode, crop_for, hovered, undo, redo, last_tag, path, dirty, session_dirty, editing_cell,
-            cell_select_all, table_cursor, insert_anchor, paste_count, guides, snap_hint, minimap_frozen, menu_world, paste_at
+            cell_select_all, table_cursor, insert_anchor, paste_count, guides, snap_hint, minimap_frozen, menu_world, paste_at, cad_frame
         );
     }
 

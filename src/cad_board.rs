@@ -1,0 +1,767 @@
+//! Dessins DWG / DXF sur l'ardoise : insertion, affichage, accrochage, cotes,
+//! décomposition en éléments modifiables et export DWG / DXF.
+
+use crate::app::*;
+use crate::cad::{self, CadDrawing, Shape as CShape};
+use crate::model::*;
+use crate::platform;
+use acadrust::entities::{Circle, Ellipse, EntityType, Line, LwPolyline, MText};
+use acadrust::types::{Color as AcColor, Vector2, Vector3};
+use acadrust::{CadDocument, Layer};
+use egui::{pos2, vec2, Color32, Painter, Pos2, Rect, Stroke, Ui};
+use std::path::Path;
+use std::sync::Arc;
+
+/// Calque des annotations ajoutées sur l'ardoise.
+pub const LAYER_NOTES: &str = "ARDOISE";
+/// Calque des cotes.
+pub const LAYER_DIMS: &str = "ARDOISE_COTES";
+
+/// Nombre maximal d'éléments créés par « Décomposer ».
+const MAX_EXPLODE: usize = 20_000;
+
+/// Unités du dessin par unité d'ardoise.
+pub fn cad_scale(it: &Item) -> f32 {
+    match &it.kind {
+        Kind::Cad { size, .. } => size[0] / it.rect.width().max(1e-6),
+        _ => 1.0,
+    }
+}
+
+/// Décimales usuelles pour une unité.
+pub fn default_decimals(unit: &str) -> u8 {
+    match unit {
+        "mm" | "" => 0,
+        "cm" | "in" => 1,
+        _ => 2,
+    }
+}
+
+fn units_code(u: &str) -> i16 {
+    match u {
+        "in" => 1,
+        "ft" => 2,
+        "mm" => 4,
+        "cm" => 5,
+        "m" => 6,
+        "km" => 7,
+        "dm" => 14,
+        _ => 0,
+    }
+}
+
+fn layer_visibility(d: &CadDrawing, hidden: &[String]) -> Vec<bool> {
+    d.layers.iter().map(|l| !hidden.iter().any(|h| *h == l.name)).collect()
+}
+
+impl App {
+    // ------------------------------------------------------------ insertion
+
+    /// Ajoute un dessin DWG / DXF centré sur `at`.
+    pub fn add_cad_bytes(&mut self, bytes: Vec<u8>, name: String, at: Pos2) -> Result<u64, String> {
+        let (key, d) = cad::load_now(&bytes)?;
+        let asset = self.new_id();
+        self.assets.insert(asset, Asset { bytes: Arc::new(bytes), tex: None, size: [1, 1], failed: true });
+        // occupe ~80 % de la vue
+        let view = self.view_world();
+        let k = (view.width() * 0.8 / d.size.x).min(view.height() * 0.8 / d.size.y);
+        let rect = Rect::from_center_size(at, d.size * k);
+        // calques éteints ou gelés dans le fichier : masqués au départ
+        let hidden_layers = d.layers.iter().filter(|l| l.off).map(|l| l.name.clone()).collect();
+        let id = self.push_item(
+            rect,
+            Kind::Cad { asset, key, name, size: [d.size.x, d.size.y], unit: d.units.clone(), hidden_layers, mono: false, line_px: 1.0 },
+        );
+        if d.truncated {
+            self.toast("Dessin très chargé : seule une partie est affichée.");
+        }
+        Ok(id)
+    }
+
+    pub fn add_cad_file(&mut self, path: &Path, at: Pos2) -> Option<u64> {
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.toast(format!("Impossible de lire le fichier : {e}"));
+                return None;
+            }
+        };
+        match self.add_cad_bytes(bytes, platform::file_name(&path.to_string_lossy()), at) {
+            Ok(id) => Some(id),
+            Err(e) => {
+                self.toast(e);
+                None
+            }
+        }
+    }
+
+    /// Dessin converti d'un élément `Kind::Cad` (lance la conversion si besoin).
+    pub fn cad_drawing(&self, it: &Item) -> Option<Arc<CadDrawing>> {
+        let Kind::Cad { asset, key, .. } = &it.kind else { return None };
+        cad::drawing(*key, self.assets.get(asset).map(|a| &a.bytes), &self.ctx)
+    }
+
+    // ------------------------------------------------------------ accrochage
+
+    /// Point d'accrochage le plus proche de `w` (monde) : points des dessins CAO
+    /// visibles, extrémités des lignes et des cotes. `exclude` = élément en cours de tracé.
+    pub fn cad_snap(&self, w: Pos2, exclude: u64) -> Option<Pos2> {
+        let tol_px = if crate::layout::is_touch(&self.ctx) { 18.0 } else { 10.0 };
+        let tol = tol_px / self.zoom;
+        let mut best: Option<(f32, Pos2)> = None;
+        let mut consider = |p: Pos2| {
+            let d = p.distance(w);
+            if d <= tol && best.map_or(true, |(b, _)| d < b) {
+                best = Some((d, p));
+            }
+        };
+        for it in &self.items {
+            if it.hidden || it.id == exclude || !it.aabb().expand(tol).contains(w) {
+                continue;
+            }
+            match &it.kind {
+                Kind::Cad { hidden_layers, .. } => {
+                    let Some(d) = self.cad_drawing(it) else { continue };
+                    let s = it.rect.width() / d.size.x.max(1e-9);
+                    let local = (it.to_local(w) - it.rect.min) / s;
+                    let vis = layer_visibility(&d, hidden_layers);
+                    if let Some(p) = cad::nearest_snap(&d, &vis, local.to_pos2(), tol / s) {
+                        consider(it.to_world(it.rect.min + p.to_vec2() * s));
+                    }
+                }
+                Kind::Arrow { a, b, .. } => {
+                    consider(*a);
+                    consider(*b);
+                    consider(a.lerp(*b, 0.5));
+                }
+                Kind::Pen { points, .. } if points.len() > 1 => {
+                    consider(points[0]);
+                    consider(*points.last().unwrap());
+                }
+                _ => {}
+            }
+        }
+        best.map(|b| b.1)
+    }
+
+    /// Dessin CAO sous le point `w` (pour l'échelle des cotes).
+    pub fn cad_under(&self, w: Pos2) -> Option<u64> {
+        let mut found = None;
+        for it in &self.items {
+            if !it.hidden && matches!(it.kind, Kind::Cad { .. }) {
+                if it.rect.contains(it.to_local(w)) {
+                    found = Some(it.id);
+                } else if found.is_none() {
+                    found = Some(it.id);
+                }
+            }
+        }
+        found
+    }
+
+    /// Nouvelle cote de `a` à `b`.
+    pub fn new_dim(&self, w: Pos2) -> Dim {
+        let cad = self.cad_under(w);
+        let unit = cad
+            .and_then(|id| self.item(id))
+            .and_then(|i| if let Kind::Cad { unit, .. } = &i.kind { Some(unit.clone()) } else { None })
+            .unwrap_or_default();
+        let (scale, unit) = match (&self.cad_frame, cad) {
+            (Some(f), None) => (f.scale as f32, f.unit.clone()),
+            _ => (1.0, unit),
+        };
+        Dim { cad, scale, decimals: default_decimals(&unit), unit, size: 13.0 / self.zoom }
+    }
+
+    /// Texte d'une cote : longueur réelle.
+    pub fn dim_label(&self, a: Pos2, b: Pos2, d: &Dim) -> String {
+        let (k, unit) = match d.cad.and_then(|id| self.item(id)) {
+            Some(it @ Item { kind: Kind::Cad { unit, .. }, .. }) => (cad_scale(it), if d.unit.is_empty() { unit.clone() } else { d.unit.clone() }),
+            _ => (d.scale, d.unit.clone()),
+        };
+        let len = a.distance(b) * k;
+        let s = format!("{:.*}", d.decimals as usize, len).replace('.', ",");
+        if unit.is_empty() { s } else { format!("{s} {unit}") }
+    }
+
+    // ------------------------------------------------------------ rendu
+
+    /// Dessine un élément `Kind::Cad` (sans sa rotation, appliquée ensuite par le canevas).
+    pub fn paint_cad(&self, painter: &Painter, it: &Item) {
+        let Kind::Cad { hidden_layers, mono, line_px, .. } = &it.kind else { return };
+        let sr = self.rect_to_screen(it.rect);
+        let Some(d) = self.cad_drawing(it) else {
+            let txt = match &it.kind {
+                Kind::Cad { key, .. } => cad::failure(*key).unwrap_or_else(|| "Chargement du dessin…".into()),
+                _ => String::new(),
+            };
+            painter.rect_stroke(sr, 2.0, Stroke::new(1.0, Color32::from_gray(140)), egui::StrokeKind::Inside);
+            painter.text(sr.center(), egui::Align2::CENTER_CENTER, txt, egui::FontId::proportional(13.0), Color32::from_gray(130));
+            return;
+        };
+        let s = it.rect.width() / d.size.x.max(1e-9);
+        let k = s * self.zoom;
+        // partie visible de l'écran, ramenée dans le repère du dessin
+        let vw = Rect::from_min_max(self.to_world(self.canvas.min), self.to_world(self.canvas.max));
+        let corners = [vw.left_top(), vw.right_top(), vw.right_bottom(), vw.left_bottom()].map(|p| (it.to_local(p) - it.rect.min) / s);
+        let mut view = Rect::from_min_max(corners[0].to_pos2(), corners[0].to_pos2());
+        for c in &corners[1..] {
+            view.extend_with(c.to_pos2());
+        }
+        let vis = layer_visibility(&d, hidden_layers);
+        let origin = sr.min;
+        let opts = cad::PaintOpts { visible: &vis, mono: *mono, ink: self.ink(INK), dark: self.dark, line_px: *line_px, px_per_unit: k, view };
+        cad::paint(painter, &d, |p| origin + p.to_vec2() * k, &opts);
+    }
+
+    /// Dessine une cote (trait, flèches, traits de rappel, longueur).
+    pub fn paint_dim(&self, painter: &Painter, a: Pos2, b: Pos2, color: Color32, width: f32, d: &Dim) {
+        let (sa, sb) = (self.to_screen(a), self.to_screen(b));
+        let c = self.ink(color);
+        let w = (width * self.zoom).max(0.8);
+        crate::canvas::paint_arrow(painter, sa, sb, c, w, Head::Arrow, Head::Arrow, false, (self.zoom).clamp(0.3, 1.0) * 0.8);
+        let v = sb - sa;
+        let len = v.length();
+        if len < 1.0 {
+            return;
+        }
+        let n = vec2(-v.y, v.x) / len;
+        let tick = 7.0;
+        for p in [sa, sb] {
+            painter.line_segment([p - n * tick, p + n * tick], Stroke::new(w, c));
+        }
+        // texte au-dessus du trait, toujours lisible (jamais à l'envers)
+        let mut ang = v.y.atan2(v.x);
+        if ang > std::f32::consts::FRAC_PI_2 + 1e-3 || ang < -std::f32::consts::FRAC_PI_2 {
+            ang += std::f32::consts::PI;
+        }
+        let label = self.dim_label(a, b, d);
+        let px = (d.size * self.zoom).clamp(4.0, 200.0);
+        let galley = painter.layout_no_wrap(label, egui::FontId::proportional(px), c);
+        let gs = galley.size();
+        let (sn, cs) = ang.sin_cos();
+        let up = vec2(sn, -cs); // normale « vers le haut » du texte
+        let mid = sa.lerp(sb, 0.5) + up * (gs.y * 0.5 + 3.0);
+        let pos = mid - vec2(gs.x / 2.0 * cs - gs.y / 2.0 * sn, gs.x / 2.0 * sn + gs.y / 2.0 * cs);
+        let bg = if self.dark { Color32::from_rgba_unmultiplied(30, 31, 36, 200) } else { Color32::from_rgba_unmultiplied(255, 255, 255, 200) };
+        if ang.abs() < 1e-3 {
+            painter.rect_filled(Rect::from_min_size(pos, gs).expand(1.0), 2.0, bg);
+        }
+        painter.add(egui::epaint::TextShape::new(pos, galley, c).with_angle(ang));
+    }
+
+    /// Petit carré sur le point d'accrochage CAO visé.
+    pub fn paint_cad_hint(&self, painter: &Painter) {
+        if let Some(p) = self.cad_hint {
+            let s = self.to_screen(p);
+            let c = Color32::from_rgb(16, 185, 129);
+            painter.rect_stroke(Rect::from_center_size(s, vec2(11.0, 11.0)), 0.0, Stroke::new(2.0, c), egui::StrokeKind::Middle);
+        }
+    }
+
+    // ------------------------------------------------------------ décomposer
+
+    /// Remplace un dessin par des éléments de l'ardoise (lignes, traits, cercles, textes),
+    /// regroupés, un nom de calque par élément.
+    pub fn explode_cad(&mut self, id: u64) {
+        let Some(it) = self.item(id).cloned() else { return };
+        let Kind::Cad { hidden_layers, mono, line_px, unit, .. } = &it.kind else { return };
+        let Some(d) = self.cad_drawing(&it) else {
+            self.toast("Le dessin n'est pas encore chargé.");
+            return;
+        };
+        let vis = layer_visibility(&d, hidden_layers);
+        let count = d.prims.iter().filter(|p| vis[p.layer as usize]).count();
+        if count > MAX_EXPLODE {
+            self.toast(format!("Trop d'éléments ({count}) : masquez des calques avant de décomposer (max {MAX_EXPLODE})."));
+            return;
+        }
+        self.checkpoint();
+        let s = it.rect.width() / d.size.x.max(1e-9);
+        let to_w = |p: Pos2| it.to_world(it.rect.min + p.to_vec2() * s);
+        let width = *line_px / self.zoom;
+        let group = self.new_id();
+        let mut new_ids = Vec::new();
+        for p in &d.prims {
+            if !vis[p.layer as usize] {
+                continue;
+            }
+            let color = if *mono { INK } else { p.color.map(|c| cad::readable(c, self.dark)).unwrap_or(INK) };
+            let lname = d.layers[p.layer as usize].name.clone();
+            let nid = match &p.shape {
+                CShape::Poly { pts, closed } if pts.len() == 2 && !closed => {
+                    let (a, b) = (to_w(pts[0]), to_w(pts[1]));
+                    self.push_item(
+                        Rect::from_two_pos(a, b),
+                        Kind::Arrow { a, b, color, width, start: Head::None, end: Head::None, dashed: false, route: Route::Straight, la: None, lb: None, na: None, nb: None, dim: None },
+                    )
+                }
+                CShape::Poly { pts, closed } => {
+                    let mut v: Vec<Pos2> = pts.iter().map(|q| to_w(*q)).collect();
+                    if *closed {
+                        v.push(v[0]);
+                    }
+                    self.push_item(Rect::from_two_pos(v[0], v[0]), Kind::Pen { points: v, color, width })
+                }
+                CShape::Circle { c, r } => {
+                    let ctr = to_w(*c);
+                    let nid = self.push_item(
+                        Rect::from_center_size(ctr, egui::Vec2::splat(r * s * 2.0)),
+                        Kind::Shape { shape: ShapeKind::Ellipse, stroke: color, fill: Color32::TRANSPARENT, width, dashed: false, text: String::new(), size: 14.0 / self.zoom, text_color: INK },
+                    );
+                    nid
+                }
+                CShape::Text { p: at, h, rot, text, align } => {
+                    let size = h * s / 0.72;
+                    let lines = text.lines().count().max(1) as f32;
+                    let wdt = text.lines().map(|l| l.chars().count()).max().unwrap_or(1) as f32 * size * 0.62 + 12.0;
+                    let hgt = size * 1.25 * lines + 8.0;
+                    // rectangle droit placé comme le texte d'origine, puis tourné autour de son centre
+                    let anchor = it.rect.min + at.to_vec2() * s;
+                    let dx = match align.0 {
+                        1 => wdt / 2.0,
+                        2 => wdt,
+                        _ => 4.0,
+                    };
+                    let dy = match align.1 {
+                        0 => hgt - 4.0 - size * 0.25,
+                        1 => hgt / 2.0,
+                        _ => 4.0,
+                    };
+                    let a = rot + it.rotation;
+                    let (sn, cs) = a.sin_cos();
+                    let tl = rotate_point(anchor, it.rect.center(), it.rotation) - vec2(dx * cs - dy * sn, dx * sn + dy * cs);
+                    let center = tl + vec2((wdt / 2.0) * cs - (hgt / 2.0) * sn, (wdt / 2.0) * sn + (hgt / 2.0) * cs);
+                    let nid = self.push_item(
+                        Rect::from_center_size(center, vec2(wdt, hgt)),
+                        Kind::Text { text: text.clone(), size, color, bg: Color32::TRANSPARENT, bold: false, italic: false, underline: false, strike: false, align: align.0 },
+                    );
+                    if let Some(t) = self.item_mut(nid) {
+                        t.rotation = norm_angle(a);
+                    }
+                    nid
+                }
+            };
+            if let Some(n) = self.item_mut(nid) {
+                n.group = Some(group);
+                n.name = Some(lname);
+            }
+            new_ids.push(nid);
+        }
+        // repère CAO : l'export DWG / DXF garde les coordonnées d'origine
+        if it.rotation == 0.0 {
+            self.cad_frame = Some(CadFrame { origin: d.origin, at: [it.rect.min.x, it.rect.min.y], scale: (1.0 / s) as f64, unit: unit.clone() });
+        }
+        // les cotes qui mesuraient ce dessin gardent son échelle
+        let k = 1.0 / s;
+        let u = unit.clone();
+        for o in self.items.iter_mut() {
+            if let Kind::Arrow { dim: Some(dm), .. } = &mut o.kind {
+                if dm.cad == Some(id) {
+                    dm.cad = None;
+                    dm.scale = k;
+                    if dm.unit.is_empty() {
+                        dm.unit = u.clone();
+                    }
+                }
+            }
+        }
+        if let Some(i) = self.idx(id) {
+            let pos = i;
+            let removed = self.items.remove(pos);
+            // les nouveaux éléments prennent la place du dessin dans l'empilement
+            let n = new_ids.len();
+            let tail: Vec<Item> = self.items.drain(self.items.len() - n..).collect();
+            for (j, t) in tail.into_iter().enumerate() {
+                self.items.insert(pos + j, t);
+            }
+            let _ = removed;
+        }
+        self.selection = new_ids;
+        self.mark_dirty();
+        self.toast(format!("Dessin décomposé en {} éléments (groupés).", self.selection.len()));
+    }
+
+    // ------------------------------------------------------------ export
+
+    /// Exporte l'ardoise (ou la sélection) en DWG ou DXF selon l'extension de `path`.
+    pub fn export_cad(&mut self, path: &Path, only_selection: bool) {
+        match self.build_cad_export(only_selection) {
+            Ok((doc, skipped)) => {
+                let dwg = platform::ext_of(path) == "dwg";
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if dwg {
+                        acadrust::DwgWriter::write_to_file(path, &doc).map_err(|e| e.to_string())
+                    } else {
+                        acadrust::DxfWriter::new(&doc).write_to_file(path).map_err(|e| e.to_string())
+                    }
+                }));
+                match r {
+                    Ok(Ok(())) => {
+                        let mut msg = format!("Exporté : {}", platform::file_name(&path.to_string_lossy()));
+                        if skipped > 0 {
+                            msg.push_str(&format!(" ({skipped} image(s), fichier(s) ou tableau(x) non exportés)"));
+                        }
+                        self.toast(msg);
+                    }
+                    Ok(Err(e)) => self.toast(format!("Export impossible : {e}")),
+                    Err(_) => self.toast("Export impossible : erreur de la bibliothèque DWG."),
+                }
+            }
+            Err(e) => self.toast(e),
+        }
+    }
+
+    fn build_cad_export(&mut self, only_selection: bool) -> Result<(CadDocument, usize), String> {
+        let items: Vec<Item> = self
+            .items
+            .iter()
+            .filter(|i| !i.hidden && (!only_selection || self.selection.contains(&i.id)))
+            .cloned()
+            .collect();
+        // dessin de référence : son fichier d'origine sert de base (rien n'est perdu)
+        let reference = items
+            .iter()
+            .filter(|i| matches!(i.kind, Kind::Cad { .. }))
+            .max_by_key(|i| self.selection.contains(&i.id) as u8)
+            .cloned();
+        let (mut doc, frame) = match &reference {
+            Some(r) => {
+                let Kind::Cad { asset, .. } = &r.kind else { unreachable!() };
+                let bytes = self.assets.get(asset).map(|a| a.bytes.clone()).ok_or("Fichier du dessin introuvable.")?;
+                let doc = cad::read_document(&bytes)?;
+                let (_, d) = cad::load_now(&bytes)?;
+                let s = r.rect.width() / d.size.x.max(1e-9);
+                (doc, Frame { origin: d.origin, rect_min: r.rect.min, scale: 1.0 / s as f64, item: Some(r.clone()) })
+            }
+            None => {
+                let mut doc = CadDocument::new();
+                if let Some(f) = &self.cad_frame {
+                    doc.header.insertion_units = units_code(&f.unit);
+                }
+                match &self.cad_frame {
+                    Some(f) => (doc, Frame { origin: f.origin, rect_min: pos2(f.at[0], f.at[1]), scale: f.scale, item: None }),
+                    None => (doc, Frame { origin: [0.0, 0.0], rect_min: Pos2::ZERO, scale: 1.0, item: None }),
+                }
+            }
+        };
+        let mut skipped = 0;
+        let mut ex = Exporter { doc: &mut doc, frame: &frame };
+        for it in &items {
+            if reference.as_ref().is_some_and(|r| r.id == it.id) {
+                continue;
+            }
+            let layer = it.name.clone().filter(|n| !n.trim().is_empty() && n.len() < 200).unwrap_or_else(|| LAYER_NOTES.to_string());
+            match &it.kind {
+                Kind::Arrow { dim: Some(dm), a, b, color, .. } => {
+                    let label = self.dim_label(*a, *b, dm);
+                    let h = dm.size * 0.75;
+                    ex.line(LAYER_DIMS, *color, *a, *b);
+                    let v = *b - *a;
+                    let ang = v.y.atan2(v.x);
+                    let (ang, flip) = if ang.abs() > std::f32::consts::FRAC_PI_2 { (ang + std::f32::consts::PI, true) } else { (ang, false) };
+                    let _ = flip;
+                    let up = vec2(ang.sin(), -ang.cos());
+                    let mid = a.lerp(*b, 0.5) + up * (h * 0.6);
+                    ex.text(LAYER_DIMS, *color, mid, h, ang, &label, true);
+                }
+                Kind::Arrow { color, .. } => {
+                    let path = arrow_path(&it.kind);
+                    ex.poly(&layer, *color, &path, false);
+                }
+                Kind::Pen { points, color, .. } => {
+                    if points.len() >= 2 {
+                        ex.poly(&layer, *color, points, false);
+                    }
+                }
+                Kind::Shape { shape, stroke, text, size, text_color, .. } => {
+                    if matches!(shape, ShapeKind::Ellipse) {
+                        ex.ellipse(&layer, *stroke, it);
+                    } else {
+                        ex.poly(&layer, *stroke, &it.corners(), true);
+                    }
+                    if !text.trim().is_empty() {
+                        ex.text(&layer, *text_color, it.rect.center(), size * 0.72, it.rotation, text, true);
+                    }
+                }
+                Kind::Text { text, size, color, .. } | Kind::Note { text, size, color, .. } => {
+                    if matches!(it.kind, Kind::Note { .. }) {
+                        ex.poly(&layer, Color32::from_gray(150), &it.corners(), true);
+                    }
+                    let p = it.to_world(it.rect.min + vec2(4.0, 4.0));
+                    let col = if matches!(it.kind, Kind::Note { .. }) { INK } else { *color };
+                    ex.text(&layer, col, p, size * 0.72, it.rotation, text, false);
+                }
+                Kind::Icon { .. } => ex.poly(&layer, INK, &it.corners(), true),
+                Kind::Cad { .. } => {
+                    // autre dessin : ses primitives, dans le repère de la référence
+                    if let Some(d) = self.cad_drawing(it) {
+                        let Kind::Cad { hidden_layers, .. } = &it.kind else { continue };
+                        let vis = layer_visibility(&d, hidden_layers);
+                        let s = it.rect.width() / d.size.x.max(1e-9);
+                        let to_w = |p: Pos2| it.to_world(it.rect.min + p.to_vec2() * s);
+                        for p in &d.prims {
+                            if !vis[p.layer as usize] {
+                                continue;
+                            }
+                            let ln = d.layers[p.layer as usize].name.clone();
+                            let col = p.color.unwrap_or(INK);
+                            match &p.shape {
+                                CShape::Poly { pts, closed } => {
+                                    let v: Vec<Pos2> = pts.iter().map(|q| to_w(*q)).collect();
+                                    ex.poly(&ln, col, &v, *closed);
+                                }
+                                CShape::Circle { c, r } => ex.circle(&ln, col, to_w(*c), r * s),
+                                CShape::Text { p: at, h, rot, text, .. } => ex.text(&ln, col, to_w(*at), h * s, *rot + it.rotation, text, false),
+                            }
+                        }
+                    }
+                }
+                Kind::Image { .. } | Kind::File { .. } | Kind::Link { .. } | Kind::Table { .. } => skipped += 1,
+            }
+        }
+        Ok((doc, skipped))
+    }
+
+    // ------------------------------------------------------------ panneau Propriétés
+
+    pub fn cad_props_ui(&mut self, ui: &mut Ui, first: &Item) {
+        let Kind::Cad { name, unit, hidden_layers, mono, line_px, size, .. } = &first.kind else { return };
+        let id = first.id;
+        ui.label(egui::RichText::new(name).strong());
+        let d = self.cad_drawing(first);
+        if let Some(d) = &d {
+            ui.label(egui::RichText::new(format!("{} calques · {} éléments · {:.0} × {:.0} {}", d.layers.len(), d.prims.len(), size[0], size[1], unit)).weak().small());
+        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label("Unité");
+            let mut u = unit.clone();
+            egui::ComboBox::from_id_salt("cad_unit").selected_text(if u.is_empty() { "—".to_string() } else { u.clone() }).show_ui(ui, |ui| {
+                for opt in ["mm", "cm", "m", "in", "ft", ""] {
+                    ui.selectable_value(&mut u, opt.to_string(), if opt.is_empty() { "—" } else { opt });
+                }
+            });
+            if u != *unit {
+                self.apply("cad_unit", |i| if let Kind::Cad { unit, .. } = &mut i.kind { *unit = u.clone() });
+            }
+        });
+        let mut m = *mono;
+        if ui.checkbox(&mut m, "Tout en noir (encre)").on_hover_text("Sinon : couleurs du fichier d'origine").changed() {
+            self.apply("cad_mono", |i| if let Kind::Cad { mono, .. } = &mut i.kind { *mono = m });
+        }
+        ui.label("Épaisseur des traits");
+        let mut lw = *line_px;
+        if ui.add(egui::Slider::new(&mut lw, 0.5..=4.0).suffix(" px")).changed() {
+            self.apply("cad_lw", |i| if let Kind::Cad { line_px, .. } = &mut i.kind { *line_px = lw });
+        }
+        if let Some(d) = &d {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Calques").strong());
+                if ui.small_button("Tous").clicked() {
+                    self.apply("cad_layers", |i| if let Kind::Cad { hidden_layers, .. } = &mut i.kind { hidden_layers.clear() });
+                }
+                if ui.small_button("Aucun").clicked() {
+                    let all: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
+                    self.apply("cad_layers", |i| if let Kind::Cad { hidden_layers, .. } = &mut i.kind { *hidden_layers = all.clone() });
+                }
+            });
+            let hid = hidden_layers.clone();
+            egui::ScrollArea::vertical().id_salt("cad_layers_scroll").max_height(220.0).show(ui, |ui| {
+                for l in &d.layers {
+                    let mut on = !hid.contains(&l.name);
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
+                        ui.painter().rect_filled(r, 2.0, l.color.unwrap_or(self.ink(INK)));
+                        if ui.checkbox(&mut on, &l.name).changed() {
+                            let n = l.name.clone();
+                            self.apply("cad_layers", |i| {
+                                if let Kind::Cad { hidden_layers, .. } = &mut i.kind {
+                                    hidden_layers.retain(|h| *h != n);
+                                    if !on {
+                                        hidden_layers.push(n.clone());
+                                    }
+                                }
+                            });
+                        }
+                    });
+                }
+            });
+        }
+        ui.add_space(6.0);
+        if ui.button("📏 Coter sur le dessin").on_hover_text("Outil Cote (Q) : glissez d'un point à l'autre, les extrémités s'accrochent aux points du dessin").clicked() {
+            self.tool = Tool::Measure;
+        }
+        if ui.button("✂ Décomposer en éléments").on_hover_text("Transforme les calques visibles en lignes, traits, cercles et textes de l'ardoise, modifiables un par un (groupés). Ctrl+Z pour revenir.").clicked() {
+            self.actions.push(Action::ExplodeCad(id));
+        }
+        if ui.button("💾 Exporter en DWG / DXF…").clicked() {
+            self.actions.push(Action::ExportCad);
+        }
+    }
+
+    pub fn dim_props_ui(&mut self, ui: &mut Ui, first: &Item) {
+        let Kind::Arrow { dim: Some(d), a, b, .. } = &first.kind else { return };
+        ui.label(egui::RichText::new(format!("Longueur : {}", self.dim_label(*a, *b, d))).strong());
+        let has_cad = d.cad.and_then(|id| self.item(id)).is_some();
+        ui.horizontal(|ui| {
+            ui.label("Unité");
+            let mut u = d.unit.clone();
+            if ui.add(egui::TextEdit::singleline(&mut u).desired_width(60.0)).changed() {
+                self.apply("dim_unit", |i| if let Kind::Arrow { dim: Some(dm), .. } = &mut i.kind { dm.unit = u.clone() });
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Décimales");
+            let mut dec = d.decimals as i32;
+            if ui.add(egui::DragValue::new(&mut dec).range(0..=4)).changed() {
+                self.apply("dim_dec", |i| if let Kind::Arrow { dim: Some(dm), .. } = &mut i.kind { dm.decimals = dec as u8 });
+            }
+        });
+        ui.label("Taille du texte");
+        let z = self.zoom;
+        let mut px = d.size * z;
+        if ui.add(egui::Slider::new(&mut px, 6.0..=60.0).suffix(" px")).changed() {
+            let ns = px / z;
+            self.apply("dim_size", |i| {
+                if let Kind::Arrow { dim: Some(dm), .. } = &mut i.kind {
+                    dm.size = ns;
+                }
+                i.refresh_bounds();
+            });
+        }
+        if !has_cad {
+            ui.label(egui::RichText::new("Échelle : unités réelles par unité de l'ardoise").small().weak());
+            let mut sc = d.scale;
+            if ui.add(egui::DragValue::new(&mut sc).speed(0.01).range(0.000001..=1.0e6)).changed() {
+                self.apply("dim_scale", |i| if let Kind::Arrow { dim: Some(dm), .. } = &mut i.kind { dm.scale = sc });
+            }
+        } else {
+            ui.label(egui::RichText::new("Mesurée à l'échelle du dessin DWG.").small().weak());
+        }
+    }
+}
+
+// ---------------------------------------------------------------- écriture des entités
+
+struct Frame {
+    origin: [f64; 2],
+    rect_min: Pos2,
+    /// Unités du dessin par unité d'ardoise.
+    scale: f64,
+    /// Dessin de référence (sa rotation est annulée à l'export).
+    item: Option<Item>,
+}
+
+impl Frame {
+    fn map(&self, w: Pos2) -> (f64, f64) {
+        let p = match &self.item {
+            Some(it) => it.to_local(w),
+            None => w,
+        };
+        (self.origin[0] + (p.x - self.rect_min.x) as f64 * self.scale, self.origin[1] - (p.y - self.rect_min.y) as f64 * self.scale)
+    }
+
+    fn angle(&self, a: f32) -> f64 {
+        let r = self.item.as_ref().map(|i| i.rotation).unwrap_or(0.0);
+        -(a - r) as f64
+    }
+}
+
+struct Exporter<'a> {
+    doc: &'a mut CadDocument,
+    frame: &'a Frame,
+}
+
+fn ac_color(c: Color32) -> AcColor {
+    if c == INK {
+        AcColor::Index(7)
+    } else {
+        AcColor::Rgb { r: c.r(), g: c.g(), b: c.b() }
+    }
+}
+
+impl Exporter<'_> {
+    fn ensure_layer(&mut self, name: &str) {
+        if self.doc.layers.get(name).is_none() {
+            let _ = self.doc.layers.add(Layer::new(name));
+        }
+    }
+
+    fn add(&mut self, layer: &str, color: Color32, mut e: EntityType) {
+        self.ensure_layer(layer);
+        let c = e.common_mut();
+        c.layer = layer.to_string();
+        c.color = ac_color(color);
+        let _ = self.doc.add_entity(e);
+    }
+
+    fn v3(&self, w: Pos2) -> Vector3 {
+        let (x, y) = self.frame.map(w);
+        Vector3::new(x, y, 0.0)
+    }
+
+    fn line(&mut self, layer: &str, color: Color32, a: Pos2, b: Pos2) {
+        let (pa, pb) = (self.v3(a), self.v3(b));
+        let l = Line::from_coords(pa.x, pa.y, 0.0, pb.x, pb.y, 0.0);
+        self.add(layer, color, EntityType::Line(l));
+    }
+
+    fn poly(&mut self, layer: &str, color: Color32, pts: &[Pos2], closed: bool) {
+        if pts.len() < 2 {
+            return;
+        }
+        if pts.len() == 2 && !closed {
+            return self.line(layer, color, pts[0], pts[1]);
+        }
+        let v: Vec<Vector2> = pts
+            .iter()
+            .map(|p| {
+                let (x, y) = self.frame.map(*p);
+                Vector2::new(x, y)
+            })
+            .collect();
+        let mut pl = LwPolyline::from_points(v);
+        pl.is_closed = closed;
+        self.add(layer, color, EntityType::LwPolyline(pl));
+    }
+
+    fn circle(&mut self, layer: &str, color: Color32, c: Pos2, r: f32) {
+        let mut ci = Circle::new();
+        ci.center = self.v3(c);
+        ci.radius = r as f64 * self.frame.scale;
+        self.add(layer, color, EntityType::Circle(ci));
+    }
+
+    fn ellipse(&mut self, layer: &str, color: Color32, it: &Item) {
+        let r = it.rect;
+        let (w, h) = (r.width() as f64 * self.frame.scale / 2.0, r.height() as f64 * self.frame.scale / 2.0);
+        if (w - h).abs() < 1e-9 && self.frame.angle(it.rotation).abs() < 1e-9 {
+            return self.circle(layer, color, it.to_world(r.center()), r.width() / 2.0);
+        }
+        let mut e = Ellipse::new();
+        e.center = self.v3(it.to_world(r.center()));
+        // grand axe : direction de l'axe le plus long de la forme, dans le repère du dessin
+        let (major_w, ang, ratio) = if w >= h { (w, it.rotation, h / w.max(1e-12)) } else { (h, it.rotation + std::f32::consts::FRAC_PI_2, w / h.max(1e-12)) };
+        let a = self.frame.angle(ang);
+        e.major_axis = Vector3::new(major_w * a.cos(), major_w * a.sin(), 0.0);
+        e.minor_axis_ratio = ratio;
+        self.add(layer, color, EntityType::Ellipse(e));
+    }
+
+    /// Texte : `p` = coin haut-gauche (ou centre si `centered`), `h` = hauteur (unités ardoise).
+    fn text(&mut self, layer: &str, color: Color32, p: Pos2, h: f32, rot: f32, text: &str, centered: bool) {
+        if text.trim().is_empty() {
+            return;
+        }
+        let mut m = MText::new();
+        m.value = text.replace('\n', "\\P");
+        m.insertion_point = self.v3(p);
+        m.height = (h as f64 * self.frame.scale).max(1e-6);
+        m.rotation = self.frame.angle(rot);
+        m.rectangle_width = 0.0;
+        m.attachment_point = if centered { acadrust::entities::AttachmentPoint::MiddleCenter } else { acadrust::entities::AttachmentPoint::TopLeft };
+        self.add(layer, color, EntityType::MText(Box::new(m)));
+    }
+}

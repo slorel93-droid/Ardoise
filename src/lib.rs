@@ -4,6 +4,8 @@
 #![allow(deprecated)]
 
 mod app;
+mod cad;
+mod cad_board;
 mod canvas;
 mod layers;
 mod layout;

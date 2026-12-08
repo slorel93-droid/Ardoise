@@ -100,6 +100,31 @@ pub fn pick_files(_title: &str, _images_only: bool) -> Vec<PathBuf> {
     Vec::new()
 }
 
+/// Choisit des dessins DWG / DXF.
+#[cfg(windows)]
+pub fn pick_cad() -> Vec<PathBuf> {
+    rfd::FileDialog::new().set_title("Insérer un dessin DWG / DXF").add_filter("Dessins DWG / DXF", &["dwg", "dxf"]).pick_files().unwrap_or_default()
+}
+#[cfg(not(windows))]
+pub fn pick_cad() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+/// Dessins DWG / DXF du dossier des ardoises (Documents/Ardoise) : sur tablette,
+/// il n'y a pas de sélecteur de fichiers, on les propose dans le menu Insérer.
+#[cfg(target_os = "android")]
+pub fn list_cad_files() -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(boards_dir())
+        .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| matches!(ext_of(p).as_str(), "dwg" | "dxf")).collect())
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+#[cfg(not(target_os = "android"))]
+pub fn list_cad_files() -> Vec<PathBuf> {
+    Vec::new()
+}
+
 #[cfg(windows)]
 pub fn pick_board() -> Option<PathBuf> {
     rfd::FileDialog::new().set_title("Ouvrir une ardoise").add_filter("Ardoise", &["ardoise"]).pick_file()

@@ -29,6 +29,10 @@ pub enum Tool {
     Laser,
     /// Gomme : efface une partie des traits du crayon et du surligneur.
     Eraser,
+    /// Cote : mesure une longueur (accrochage aux points des dessins DWG).
+    Measure,
+    /// Ajuster : enlève le morceau de trait entre deux intersections (trim).
+    Trim,
 }
 
 impl Tool {
@@ -208,6 +212,18 @@ pub enum Action {
     ToggleHide,
     ShowAll,
     ToggleLayers,
+    // dessins CAO
+    InsertCad,
+    /// Android : n-ième dessin de `platform::list_cad_files`.
+    InsertCadIndex(usize),
+    /// Présentation PowerPoint (.pptx).
+    InsertPptx,
+    /// Android : n-ième présentation de `platform::list_pptx_files`.
+    InsertPptxIndex(usize),
+    ExportCad,
+    ExplodeCad(u64),
+    CadZone(u64),
+    EditCmd(crate::cad_edit::EditOp),
 }
 
 /// Élément de bibliothèque glissé vers le canevas.
@@ -279,6 +295,7 @@ pub struct Doc {
     pub guides: Vec<[Pos2; 2]>,
     pub snap_hint: Option<(u64, Option<[f32; 2]>)>,
     pub minimap_frozen: Option<Rect>,
+    pub cad_frame: Option<CadFrame>,
     pub menu_world: Option<Pos2>,
     pub paste_at: Option<Pos2>,
 }
@@ -354,6 +371,16 @@ pub struct App {
     pub toasts: Vec<(String, Instant)>,
     pub export_hide_ui: bool,
     pub minimap_frozen: Option<Rect>,
+    pub cad_frame: Option<CadFrame>,
+    /// Point d'accrochage CAO sous le pointeur (monde), affiché par un petit carré.
+    pub cad_hint: Option<Pos2>,
+    /// Commande Déplacer / Copier / Rotation / Échelle en cours (cad_edit.rs).
+    pub edit_cmd: Option<crate::cad_edit::EditCmd>,
+    /// Dernier point visé pendant une commande (monde).
+    pub edit_pointer: Option<Pos2>,
+    /// « Modifier une zone » d'un dessin DWG : id du dessin, cadre en cours (monde).
+    pub cad_zone: Option<u64>,
+    pub cad_zone_drag: Option<(Pos2, Pos2)>,
     pub ctx: Context,
     pub editing_cell: Option<(u64, usize, usize)>,
     pub cell_select_all: bool,
@@ -382,6 +409,8 @@ pub struct App {
     pub render: Option<crate::render::RenderJob>,
     pub render_white: bool,
     pub output_dialog: Option<OutputDialog>,
+    /// Choix des diapositives à importer d'une présentation PowerPoint.
+    pub ppt_import: Option<crate::pptx_board::PptImport>,
 
     // ---- onglets & accueil
     pub doc_uid: u64,
@@ -466,6 +495,12 @@ impl App {
             toasts: Vec::new(),
             export_hide_ui: false,
             minimap_frozen: None,
+            cad_frame: None,
+            cad_hint: None,
+            edit_cmd: None,
+            edit_pointer: None,
+            cad_zone: None,
+            cad_zone_drag: None,
             ctx: cc.egui_ctx.clone(),
             editing_cell: None,
             cell_select_all: false,
@@ -486,6 +521,7 @@ impl App {
             render: None,
             render_white: false,
             output_dialog: None,
+            ppt_import: None,
             doc_uid: 0,
             tabs: vec![Doc::default()],
             active: 0,
@@ -636,7 +672,9 @@ impl App {
 
     pub fn checkpoint(&mut self) {
         self.undo.push(self.items.clone());
-        if self.undo.len() > 200 {
+        // ardoises très chargées (plans DWG modifiés) : moins d'étapes gardées en mémoire
+        let cap = if self.items.len() > 5000 { 30 } else { 200 };
+        while self.undo.len() > cap {
             self.undo.remove(0);
         }
         self.redo.clear();
@@ -919,6 +957,11 @@ impl App {
         for b in &boards {
             self.open_in_tab(b);
         }
+        // présentations PowerPoint : choix des diapositives
+        let (decks, paths): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| crate::pptx::is_pptx_path(p));
+        if let Some(d) = decks.first() {
+            self.open_pptx_file(d, at);
+        }
         if paths.is_empty() {
             return;
         }
@@ -927,6 +970,19 @@ impl App {
         let mut x = at.x;
         let mut new_sel = Vec::new();
         for p in paths {
+            if crate::cad::is_cad_path(&p) {
+                self.checkpoint();
+                if let Some(id) = self.add_cad_file(&p, pos2(x, at.y)) {
+                    let r = self.item(id).unwrap().rect;
+                    let shifted = r.translate(vec2(r.width() / 2.0, 0.0) * (x != at.x) as i32 as f32);
+                    self.item_mut(id).unwrap().rect = shifted;
+                    x += r.width() + 24.0 / self.zoom;
+                    new_sel.push(id);
+                } else {
+                    self.undo.pop();
+                }
+                continue;
+            }
             if platform::is_image_path(&p) {
                 if let Ok(bytes) = std::fs::read(&p) {
                     if let Some(id) = self.add_image_bytes(bytes, None, pos2(x, at.y)) {
@@ -1025,7 +1081,7 @@ impl App {
         self.internal_clip_assets = items
             .iter()
             .filter_map(|i| match i.kind {
-                Kind::Image { asset, .. } => self.assets.get(&asset).map(|a| (asset, a.bytes.clone())),
+                Kind::Image { asset, .. } | Kind::Cad { asset, .. } => self.assets.get(&asset).map(|a| (asset, a.bytes.clone())),
                 _ => None,
             })
             .collect();
@@ -1156,10 +1212,19 @@ impl App {
         if self.clipboard.is_none() {
             self.clipboard = crate::clipboard::Clipboard::new().ok();
         }
-        let Some(cb) = self.clipboard.as_mut() else {
+        if self.clipboard.is_none() {
             self.toast("Presse-papiers indisponible");
             return;
-        };
+        }
+        // Formes copiées depuis PowerPoint (Windows) : éléments modifiables plutôt qu'une image
+        if !text_only {
+            if let Some(bytes) = platform::clipboard_office_shapes() {
+                if self.paste_office_shapes(&bytes, at) {
+                    return;
+                }
+            }
+        }
+        let Some(cb) = self.clipboard.as_mut() else { return };
         // Cellules Excel (texte tabulé) : priorité au tableau modifiable plutôt qu'à l'image
         if let Ok(t) = cb.get_text() {
             let cursor = self.table_cursor.filter(|(tid, _, _)| self.selection == [*tid]).map(|(tid, _, _)| tid);
@@ -1249,13 +1314,20 @@ impl App {
             // Collage depuis un autre onglet : les images doivent suivre.
             let mut remap: HashMap<u64, u64> = HashMap::new();
             for it in clip.iter_mut() {
-                if let Kind::Image { asset, .. } = &mut it.kind {
+                let is_cad = matches!(it.kind, Kind::Cad { .. });
+                if let Kind::Image { asset, .. } | Kind::Cad { asset, .. } = &mut it.kind {
                     let old = *asset;
                     let new = match remap.get(&old) {
                         Some(n) => *n,
                         None => {
                             let Some(bytes) = self.internal_clip_assets.get(&old).cloned() else { continue };
                             let n = self.new_id();
+                            if is_cad {
+                                self.assets.insert(n, Asset { bytes, tex: None, size: [1, 1], failed: true });
+                                remap.insert(old, n);
+                                *asset = n;
+                                continue;
+                            }
                             let size = image::ImageReader::new(std::io::Cursor::new(bytes.as_slice()))
                                 .with_guessed_format()
                                 .ok()
@@ -1291,6 +1363,7 @@ impl App {
             zoom: self.zoom,
             source_path: self.path.as_ref().map(|p| p.to_string_lossy().to_string()),
             dirty: self.dirty,
+            cad_frame: self.cad_frame.clone(),
         }
     }
 
@@ -1308,11 +1381,18 @@ impl App {
         self.zoom = lb.file.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
         self.need_center = false;
         self.path = lb.file.source_path.map(PathBuf::from);
+        self.cad_frame = lb.file.cad_frame;
         self.assets.clear();
         self.previews.clear();
         self.pending_previews.clear();
         self.missing.clear();
+        let cad_assets: HashSet<u64> = self.items.iter().filter_map(|i| if let Kind::Cad { asset, .. } = i.kind { Some(asset) } else { None }).collect();
         for (id, bytes) in lb.assets {
+            if cad_assets.contains(&id) {
+                // dessin DWG / DXF : converti à l'affichage (cad.rs), pas une image
+                self.assets.insert(id, Asset { bytes, tex: None, size: [1, 1], failed: true });
+                continue;
+            }
             let size = image::ImageReader::new(std::io::Cursor::new(bytes.as_slice()))
                 .with_guessed_format()
                 .ok()
@@ -1902,6 +1982,48 @@ impl App {
                 let c = self.view_world().center();
                 self.add_paths(files, c);
             }
+            Action::InsertCad => {
+                let files = platform::pick_cad();
+                let c = self.view_world().center();
+                self.add_paths(files, c);
+            }
+            Action::InsertPptx => {
+                if let Some(f) = platform::pick_pptx() {
+                    let c = self.view_world().center();
+                    self.open_pptx_file(&f, c);
+                }
+            }
+            Action::InsertPptxIndex(k) => {
+                if let Some(f) = platform::list_pptx_files().into_iter().nth(k) {
+                    let c = self.view_world().center();
+                    self.open_pptx_file(&f, c);
+                }
+            }
+            Action::InsertCadIndex(k) => {
+                if let Some(f) = platform::list_cad_files().into_iter().nth(k) {
+                    let c = self.view_world().center();
+                    self.add_paths(vec![f], c);
+                }
+            }
+            Action::ExportCad => {
+                self.stop_edit();
+                let only_sel = self.selection.len() > 1;
+                let base = self
+                    .items
+                    .iter()
+                    .find_map(|i| if let Kind::Cad { name, .. } = &i.kind { Some(name.clone()) } else { None })
+                    .map(|n| n.rsplit_once('.').map(|(a, _)| a.to_string()).unwrap_or(n))
+                    .unwrap_or_else(|| "ardoise".into());
+                if let Some(path) = platform::save_dialog("Exporter en DWG / DXF", &format!("{base}-ardoise.dwg"), ("Dessin DWG / DXF", &["dwg", "dxf"])) {
+                    self.export_cad(&path, only_sel);
+                }
+            }
+            Action::ExplodeCad(id) => self.explode_cad(id, None),
+            Action::CadZone(id) => {
+                self.cad_zone = Some(id);
+                self.cad_zone_drag = None;
+            }
+            Action::EditCmd(op) => self.start_edit_cmd(op),
             Action::InsertFile => {
                 let files = platform::pick_files("Insérer des fichiers", false);
                 let c = self.view_world().center();

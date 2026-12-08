@@ -4,6 +4,11 @@
 #![allow(deprecated)]
 
 mod app;
+mod cad;
+mod cad_board;
+mod cad_edit;
+mod pptx;
+mod pptx_board;
 mod canvas;
 mod layers;
 mod layout;

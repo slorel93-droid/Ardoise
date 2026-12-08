@@ -352,7 +352,7 @@ impl App {
         ui.add_space(2.0);
     }
 
-    fn apply(&mut self, tag: &'static str, mut f: impl FnMut(&mut Item)) {
+    pub(crate) fn apply(&mut self, tag: &'static str, mut f: impl FnMut(&mut Item)) {
         self.checkpoint_tag(tag);
         let sel = self.selection.clone();
         for it in self.items.iter_mut().filter(|i| sel.contains(&i.id)) {
@@ -386,6 +386,7 @@ impl App {
                     ui.separator();
                     item(ui, "🖶 Imprimer…", "Ctrl+P", Action::Print, &mut a);
                     item(ui, "Exporter en image PNG…", "Ctrl+E", Action::ExportPng, &mut a);
+                    item(ui, "📐 Exporter en DWG / DXF…", "", Action::ExportCad, &mut a);
                     ui.separator();
                     if ui.button("Quitter").clicked() {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -421,6 +422,8 @@ impl App {
                     item(ui, "📷 Capture d'écran", "F8", Action::ScreenCapture, &mut a);
                     item(ui, "⏺ Filmer l'ardoise (vidéo)", "F9", Action::RecordBoard, &mut a);
                     item(ui, "📄 Fichier / PDF…", "", Action::InsertFile, &mut a);
+                    item(ui, "📐 Dessin DWG / DXF…", "", Action::InsertCad, &mut a);
+                    item(ui, "📽 Présentation PowerPoint…", "", Action::InsertPptx, &mut a);
                     item(ui, "🔗 Lien web…", "Ctrl+K", Action::InsertLink, &mut a);
                     if ui.add(Button::new("★ Bibliothèque de formes").shortcut_text("I")).clicked() {
                         self.show_library = true;
@@ -531,7 +534,7 @@ impl App {
             ui.add_space(6.0);
             ui.vertical_centered(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
-                let tools: [(Tool, &str); 14] = [
+                let tools: [(Tool, &str); 16] = [
                     (Tool::Select, "Sélection (V)\nCliquer, glisser, redimensionner"),
                     (Tool::Hand, "Main (H)\nAstuce : Espace + glisser ou clic molette"),
                     (Tool::Text, "Texte (T)\nAstuce : double-cliquez n'importe où"),
@@ -541,7 +544,9 @@ impl App {
                     (Tool::Shape(ShapeKind::Diamond), "Losange (D)"),
                     (Tool::Arrow, "Flèche (A)\nPartez d'un élément et relâchez sur un autre : la flèche reste accrochée"),
                     (Tool::Connector, "Connecteur coudé (C)\nRelie deux éléments à angle droit"),
-                    (Tool::Line, "Ligne (L)"),
+                    (Tool::Line, "Ligne (L)\nS'accroche aux points des dessins DWG (Ctrl = sans accroche)"),
+                    (Tool::Measure, "Cote (Q)\nGlissez d'un point à l'autre : la longueur réelle s'affiche.\nLes extrémités s'accrochent aux points des dessins DWG / DXF."),
+                    (Tool::Trim, "Ajuster / couper (J)\nCliquez la partie d'une ligne à enlever : elle est coupée aux intersections avec les autres lignes (comme AJUSTER / TRIM dans AutoCAD)."),
                     (Tool::Pen, "Crayon (P)"),
                     (Tool::Marker, "Surligneur (M)"),
                     (Tool::Eraser, "Gomme (E)\nEfface une partie des traits du crayon et du surligneur.\nS Pen : maintenez le bouton du stylet pour gommer."),
@@ -592,6 +597,32 @@ impl App {
                     item(ui, "📷  Capture d'écran", "F8", Action::ScreenCapture);
                     item(ui, "⏺  Filmer l'ardoise (vidéo)", "F9", Action::RecordBoard);
                     item(ui, "📎  Fichier ou PDF…", "", Action::InsertFile);
+                    if cfg!(target_os = "android") {
+                        let files = platform::list_cad_files();
+                        ui.menu_button("📐  Dessin DWG / DXF", |ui| {
+                            if files.is_empty() {
+                                ui.label(RichText::new("Copiez vos fichiers .dwg / .dxf dans Documents/Ardoise : ils apparaîtront ici.").weak().small());
+                            }
+                            for (k, f) in files.iter().enumerate() {
+                                item(ui, &platform::file_name(&f.to_string_lossy()), "", Action::InsertCadIndex(k));
+                            }
+                        });
+                    } else {
+                        item(ui, "📐  Dessin DWG / DXF…", "", Action::InsertCad);
+                    }
+                    if cfg!(target_os = "android") {
+                        let files = platform::list_pptx_files();
+                        ui.menu_button("📽  Présentation PowerPoint", |ui| {
+                            if files.is_empty() {
+                                ui.label(RichText::new("Copiez vos fichiers .pptx dans Documents/Ardoise : ils apparaîtront ici.").weak().small());
+                            }
+                            for (k, f) in files.iter().enumerate() {
+                                item(ui, &platform::file_name(&f.to_string_lossy()), "", Action::InsertPptxIndex(k));
+                            }
+                        });
+                    } else {
+                        item(ui, "📽  Présentation PowerPoint…", "", Action::InsertPptx);
+                    }
                     item(ui, "🔗  Lien web…", "Ctrl+K", Action::InsertLink);
                     item(ui, "▦  Tableau", "", Action::InsertTable);
                     item(ui, "📊  Tableau depuis Excel / CSV…", "", Action::ImportTable);
@@ -758,10 +789,26 @@ impl App {
     /// Contenu du panneau des propriétés : d'abord ce que l'on modifie le plus
     /// (couleurs, texte, disposition), puis les calques de la sélection, repliés.
     fn props_contents(&mut self, ui: &mut Ui) {
-        if self.selection.is_empty() {
+        if self.edit_cmd.is_some() {
+            self.edit_cmd_panel(ui);
+        } else if self.selection.is_empty() {
             self.tool_style_ui(ui);
         } else {
             self.selection_ui(ui);
+            ui.add_space(6.0);
+            ui.label(RichText::new("Modifier (CAO)").strong()).on_hover_text("Avec un point de base qui s'accroche aux points du dessin, comme dans AutoCAD");
+            ui.horizontal_wrapped(|ui| {
+                use crate::cad_edit::EditOp;
+                for (op, t) in [(EditOp::Move, "↔ Déplacer"), (EditOp::Copy, "📋 Copier"), (EditOp::Rotate, "⟳ Rotation"), (EditOp::Scale, "🔍 Échelle")] {
+                    if ui.button(t).clicked() {
+                        self.actions.push(Action::EditCmd(op));
+                    }
+                }
+                if ui.button("✂ Ajuster").on_hover_text("Outil Ajuster / couper (J)").clicked() {
+                    self.selection.clear();
+                    self.tool = Tool::Trim;
+                }
+            });
             ui.add_space(6.0);
             ui.separator();
             self.selection_layers_ui(ui);
@@ -991,6 +1038,8 @@ impl App {
             Tool::Pen => "Crayon",
             Tool::Marker => "Surligneur",
             Tool::Eraser => "Gomme",
+            Tool::Measure => "Cote",
+            Tool::Trim => "Ajuster / couper",
             _ => "",
         };
         ui.heading(name);
@@ -1013,6 +1062,14 @@ impl App {
                 if let Some(c) = self.color_row(ui, self.style.note_color, &NOTE_COLORS, false, "tn") {
                     self.style.note_color = c;
                 }
+            }
+            Tool::Trim => {
+                ui.label(RichText::new("Cliquez la partie d'une ligne à enlever : elle est coupée aux intersections avec les autres lignes et cercles (aussi ceux d'un DWG). Sans intersection, la ligne entière est supprimée. Ctrl+Z pour revenir.").weak().small());
+                ui.label(RichText::new("Pour couper les lignes d'un DWG lui-même, décomposez-le d'abord (Propriétés, « Modifier le dessin »).").weak().small());
+            }
+            Tool::Measure => {
+                ui.label(RichText::new("Glissez d'un point à l'autre. Les extrémités s'accrochent aux extrémités, milieux et centres du dessin (carré vert). Maj = horizontal / vertical / 45°, Ctrl = sans accroche.").weak().small());
+                ui.label(RichText::new("La longueur est donnée à l'échelle du dessin DWG / DXF placé dessous.").weak().small());
             }
             Tool::Eraser => {
                 ui.label("Taille de la gomme");
@@ -1190,6 +1247,18 @@ impl App {
                     if ui.add(egui::Slider::new(&mut px, 6.0..=120.0).suffix(" px").logarithmic(true).clamping(egui::SliderClamping::Never)).changed() {
                         let ns = px / z;
                         self.apply("size", |i| if let Kind::Shape { size, .. } = &mut i.kind { *size = ns });
+                    }
+                }
+                Kind::Arrow { dim: Some(_), color, .. } => {
+                    self.dim_props_ui(ui, &first);
+                    ui.label("Couleur");
+                    if let Some(c) = self.color_row(ui, *color, &PALETTE, false, "dc") {
+                        self.apply("color", |i| if let Kind::Arrow { color, .. } = &mut i.kind { *color = c });
+                    }
+                }
+                Kind::Cad { .. } => {
+                    if sel.len() == 1 {
+                        self.cad_props_ui(ui, &first);
                     }
                 }
                 Kind::Arrow { color, width, start, end, dashed, route, la, lb, .. } => {
@@ -1652,7 +1721,13 @@ impl App {
         }
         let pos = self.canvas.center_bottom() + vec2(0.0, -24.0);
         egui::Area::new(egui::Id::new("toasts")).fixed_pos(pos).pivot(Align2::CENTER_BOTTOM).order(egui::Order::Tooltip).interactable(false).show(ctx, |ui| {
+            // largeur fixée d'après le texte : sinon la zone, ancrée au centre, se réduit
+            // à un mot par ligne
+            let maxw = (self.canvas.width() - 60.0).clamp(160.0, 560.0);
             for (msg, _) in &self.toasts {
+                let w = ui.painter().layout_no_wrap(msg.clone(), egui::FontId::proportional(14.0), Color32::WHITE).size().x;
+                ui.set_min_width(w.min(maxw));
+                ui.set_max_width(maxw);
                 egui::Frame::new()
                     .fill(Color32::from_rgba_unmultiplied(35, 37, 42, 235))
                     .corner_radius(CornerRadius::same(8))
@@ -1666,6 +1741,7 @@ impl App {
     }
 
     fn windows(&mut self, ctx: &Context) {
+        self.ppt_import_ui(ctx);
         // impression / export
         if let Some(mut d) = self.output_dialog.take() {
             let mut keep = true;
@@ -1978,7 +2054,7 @@ impl App {
         });
         self.actions.extend(acts);
 
-        let tool_keys: [(Key, Tool); 15] = [
+        let tool_keys: [(Key, Tool); 17] = [
             (Key::C, Tool::Connector),
             (Key::V, Tool::Select),
             (Key::H, Tool::Hand),
@@ -1989,6 +2065,8 @@ impl App {
             (Key::D, Tool::Shape(ShapeKind::Diamond)),
             (Key::A, Tool::Arrow),
             (Key::L, Tool::Line),
+            (Key::Q, Tool::Measure),
+            (Key::J, Tool::Trim),
             (Key::P, Tool::Pen),
             (Key::M, Tool::Marker),
             (Key::E, Tool::Eraser),
@@ -2185,6 +2263,19 @@ fn paint_tool_icon(p: &egui::Painter, r: egui::Rect, tool: Tool, col: Color32) {
         }
         Tool::Line => {
             p.line_segment([r.left_bottom() + vec2(3.0, -3.0), r.right_top() + vec2(-3.0, 3.0)], st);
+        }
+        Tool::Trim => {
+            // ciseaux sur une ligne
+            p.line_segment([r.left_bottom() + vec2(1.0, -4.0), r.right_bottom() + vec2(-1.0, -4.0)], Stroke::new(1.2, col.gamma_multiply(0.6)));
+            p.text(c - vec2(0.0, 2.0), Align2::CENTER_CENTER, "✂", FontId::proportional(17.0), col);
+        }
+        Tool::Measure => {
+            // cote : trait à deux flèches + traits de rappel
+            let (a, b) = (pos2(r.left() + 2.0, c.y + 3.0), pos2(r.right() - 2.0, c.y + 3.0));
+            crate::canvas::paint_arrow(p, a, b, col, 1.5, Head::Arrow, Head::Arrow, false, 0.45);
+            p.line_segment([a - vec2(0.0, 6.0), a + vec2(0.0, 5.0)], Stroke::new(1.3, col));
+            p.line_segment([b - vec2(0.0, 6.0), b + vec2(0.0, 5.0)], Stroke::new(1.3, col));
+            p.text(pos2(c.x, c.y - 4.0), Align2::CENTER_CENTER, "12", FontId::proportional(9.5), col);
         }
         Tool::Pen => {
             p.text(c, Align2::CENTER_CENTER, "✏", FontId::proportional(18.0), col);

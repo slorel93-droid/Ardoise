@@ -22,6 +22,13 @@
 - **Ajuster / couper (J)** : cliquez la partie d'une ligne à enlever, elle est coupée aux intersections avec les autres lignes et cercles (comme AJUSTER / TRIM).
 - **Exporter en DWG / DXF** (menu Fichier ou Propriétés) : on repart du fichier d'origine, intact, et les annotations de l'ardoise y sont ajoutées dans les coordonnées du dessin (calque ARDOISE, cotes sur ARDOISE_COTES). Images, fichiers et tableaux ne sont pas exportés.
 
+## Importer depuis PowerPoint
+- **Insérer** : menu Insérer → « Présentation PowerPoint… », bouton « + », ou glisser-déposer un .pptx. On choisit les diapositives ; chacune est posée sur l'ardoise avec son fond (cadre) et ses objets **modifiables** : formes (rectangles, ellipses, losanges, flèches, organigramme… avec leur texte et leurs couleurs), zones de texte et titres (taille, gras, italique, puces), traits et connecteurs (pointes de flèche, coudés, courbes), images (rognage gardé), tableaux, groupes. Les formes libres deviennent des traits.
+- **Groupée par diapositive** (option) : un clic sélectionne la diapositive entière, un second clic l'objet. Clic droit → Dissocier pour libérer les objets.
+- **Copier-coller** (Windows) : sélectionnez des formes dans PowerPoint, Ctrl+C, puis Ctrl+V dans l'ardoise : elles arrivent en éléments modifiables, pas en image.
+- **Sur tablette** : copiez les .pptx dans Documents/Ardoise, ils apparaissent dans « + » → « Présentation PowerPoint ».
+- Non repris : graphiques, SmartArt, vidéos, images EMF / WMF, décors du masque des diapositives, animations.
+
 ## Nouveautés v2
 - **Bibliothèque de formes** (bouton à gauche ou touche I, avec recherche) : formes de base, organigramme, flèches pleines, UML, **réseau & informatique** (serveur, baie, pare-feu, routeur, commutateur, borne Wi-Fi, base de données, NAS, VM, conteneurs, utilisateurs, onduleur…) et pictogrammes. Cliquer ou glisser sur l'ardoise. Formes vectorielles : couleurs, contour, libellé modifiables.
 - **Connecteurs accrochés** : avec la flèche (A) ou le connecteur coudé (C), partez d'un élément et relâchez sur un autre. Les points verts sont des ancrages fixes. La flèche suit quand on déplace les éléments. Tracé droit, coudé ou courbe. Ctrl pendant le glisser = sans accroche.

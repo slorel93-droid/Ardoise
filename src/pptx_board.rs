@@ -180,7 +180,13 @@ impl App {
     /// Formes copiées depuis PowerPoint / Word / Excel (presse-papiers Office) : collées
     /// comme éléments modifiables. Renvoie `false` si rien n'a pu être lu.
     pub fn paste_office_shapes(&mut self, bytes: &[u8], at: Pos2) -> bool {
-        let Ok(deck) = pptx::load_gvml(bytes) else { return false };
+        let deck = match pptx::load_gvml(bytes) {
+            Ok(d) => d,
+            Err(e) => {
+                self.toast(format!("{e} Collé en image."));
+                return false;
+            }
+        };
         let Some(s) = deck.slides.first() else { return false };
         if s.items.is_empty() {
             return false;

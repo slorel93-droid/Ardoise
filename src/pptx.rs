@@ -1422,6 +1422,8 @@ mod tests {
             z.write_all(xml.as_bytes()).unwrap();
             z.finish().unwrap();
         }
+        // GlobalSize arrondit : octets en trop après le zip
+        buf.extend_from_slice(&[0u8; 13]);
         let d = load_gvml(&buf).unwrap();
         let s = &d.slides[0];
         assert_eq!(s.items.len(), 2);

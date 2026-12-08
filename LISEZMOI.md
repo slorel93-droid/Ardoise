@@ -11,6 +11,24 @@
 - **Images** : poignées (proportions gardées, Maj = libre), rognage, rotation, opacité, taille réelle, copier / enregistrer.
 - **Divers** : Alt+glisser duplique, flèches du clavier pour ajuster, alignement / répartition en multi-sélection, verrouillage (Ctrl+L), annuler/rétablir, thème sombre, menu clic droit partout. F1 = tous les raccourcis.
 
+## Dessins DWG / DXF
+- **Insérer** : menu Insérer → « Dessin DWG / DXF… », bouton « + », glisser-déposer un .dwg / .dxf, ou « Ouvrir avec » Ardoise. DWG R12 à 2018+ et DXF (ASCII ou binaire), sans AutoCAD ni logiciel à installer. Sur tablette : copiez les fichiers dans Documents/Ardoise, ils apparaissent dans « + » → « Dessin DWG / DXF ».
+- **Le dessin est vectoriel** : zoom sans perte, couleurs d'origine (ou tout en noir), épaisseur des traits, **calques** à afficher ou masquer dans le panneau Propriétés. On peut écrire, dessiner, ajouter des notes et des formes par-dessus.
+- **Cote (Q)** : glissez d'un point à l'autre, la longueur réelle s'affiche à l'échelle du dessin (unité lue dans le fichier, modifiable). Les extrémités s'accrochent aux extrémités, milieux, centres et quadrants (carré vert) ; la ligne (L) et la flèche (A) aussi. Maj = horizontal / vertical / 45°, Ctrl = sans accroche. L'outil reste actif pour enchaîner les cotes.
+- **Dessiner dans le dessin** : la ligne, la flèche et la cote s'accrochent aux points du DWG, jamais au bord de son cadre.
+- **Modifier une zone** (Propriétés ou clic droit) : encadrez une partie du dessin, seules ses lignes deviennent modifiables (jusqu'à 20 000 à la fois) ; le reste du plan ne bouge pas. Sur un gros plan, « Modifier le dessin » passe tout seul à ce mode.
+- **Modifier le dessin** (Propriétés ou clic droit, « décomposer ») : les calques visibles deviennent des lignes, traits, cercles et textes de l'ardoise, modifiables un par un (nommés d'après leur calque). Ctrl+Z pour revenir.
+- **Modifier (CAO)** sur la sélection (Propriétés ou clic droit) : **Déplacer**, **Copier**, **Rotation**, **Échelle** avec un point de base qui s'accroche aux points du dessin, comme dans AutoCAD ; angle ou facteur aussi à taper. Échap ou clic droit annule.
+- **Ajuster / couper (J)** : cliquez la partie d'une ligne à enlever, elle est coupée aux intersections avec les autres lignes et cercles (comme AJUSTER / TRIM).
+- **Exporter en DWG / DXF** (menu Fichier ou Propriétés) : on repart du fichier d'origine, intact, et les annotations de l'ardoise y sont ajoutées dans les coordonnées du dessin (calque ARDOISE, cotes sur ARDOISE_COTES). Images, fichiers et tableaux ne sont pas exportés.
+
+## Importer depuis PowerPoint
+- **Insérer** : menu Insérer → « Présentation PowerPoint… », bouton « + », ou glisser-déposer un .pptx. On choisit les diapositives ; chacune est posée sur l'ardoise avec son fond (cadre) et ses objets **modifiables** : formes (rectangles, ellipses, losanges, flèches, organigramme… avec leur texte et leurs couleurs), zones de texte et titres (taille, gras, italique, puces), traits et connecteurs (pointes de flèche, coudés, courbes), images (rognage gardé), tableaux, groupes. Les formes libres deviennent des traits.
+- **Groupée par diapositive** (option) : un clic sélectionne la diapositive entière, un second clic l'objet. Clic droit → Dissocier pour libérer les objets.
+- **Copier-coller** (Windows) : sélectionnez des formes dans PowerPoint, Ctrl+C, puis Ctrl+V dans l'ardoise : elles arrivent en éléments modifiables, pas en image.
+- **Sur tablette** : copiez les .pptx dans Documents/Ardoise, ils apparaissent dans « + » → « Présentation PowerPoint ».
+- Non repris : graphiques, SmartArt, vidéos, images EMF / WMF, décors du masque des diapositives, animations.
+
 ## Nouveautés v2
 - **Bibliothèque de formes** (bouton à gauche ou touche I, avec recherche) : formes de base, organigramme, flèches pleines, UML, **réseau & informatique** (serveur, baie, pare-feu, routeur, commutateur, borne Wi-Fi, base de données, NAS, VM, conteneurs, utilisateurs, onduleur…) et pictogrammes. Cliquer ou glisser sur l'ardoise. Formes vectorielles : couleurs, contour, libellé modifiables.
 - **Connecteurs accrochés** : avec la flèche (A) ou le connecteur coudé (C), partez d'un élément et relâchez sur un autre. Les points verts sont des ancrages fixes. La flèche suit quand on déplace les éléments. Tracé droit, coudé ou courbe. Ctrl pendant le glisser = sans accroche.
@@ -98,3 +116,15 @@
 ## Recompiler
 Rust stable ≥ 1.89 : `cargo build --release` (sous Windows, cible MSVC ou GNU). L'exécutable est dans `target\release\ardoise.exe`.
 Le rendu des PDF utilise l'API native `Windows.Data.Pdf` ; les miniatures viennent du shell Windows.
+
+## Version Android (tablette)
+La même base de code produit un `.apk` (Android 8 ou plus récent, processeurs ARM 64 bits).
+- Compiler : `cargo install cargo-apk`, installer le SDK et le NDK Android (variables `ANDROID_HOME` et `ANDROID_NDK_ROOT`), puis `cargo apk build --release --lib`. L'apk est dans `target/release/apk/Ardoise.apk`.
+- Les ardoises sont enregistrées dans `Documents/Ardoise` (ou, si ce dossier n'est pas accessible, dans le dossier privé de l'appli) et apparaissent dans les récentes de l'écran d'accueil.
+- La copie de travail est enregistrée dès que l'appli passe en arrière-plan.
+- Presse-papiers : texte seulement (pas d'images ni de fichiers).
+- Pas encore disponibles sur Android : sélecteur de fichiers, aperçus PDF, capture d'écran, OCR, impression, enregistrement vidéo.
+
+## Builds automatiques
+GitHub Actions (`.github/workflows/build.yml`) compile à chaque push l'`ardoise.exe` (Windows) et l'`Ardoise.apk` (Android) ; on les télécharge dans l'onglet *Actions*, rubrique *Artifacts*.
+Pour signer l'apk avec votre propre clé, ajoutez les secrets `ANDROID_KEYSTORE` (keystore en base64) et `ANDROID_KEYSTORE_PASSWORD` ; sinon il est signé avec une clé de test, installable en autorisant les « sources inconnues ».

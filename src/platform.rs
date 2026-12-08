@@ -100,12 +100,98 @@ pub fn pick_files(_title: &str, _images_only: bool) -> Vec<PathBuf> {
     Vec::new()
 }
 
+/// Choisit des dessins DWG / DXF.
+#[cfg(windows)]
+pub fn pick_cad() -> Vec<PathBuf> {
+    rfd::FileDialog::new().set_title("Insérer un dessin DWG / DXF").add_filter("Dessins DWG / DXF", &["dwg", "dxf"]).pick_files().unwrap_or_default()
+}
+#[cfg(not(windows))]
+pub fn pick_cad() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+/// Dessins DWG / DXF du dossier des ardoises (Documents/Ardoise) : sur tablette,
+/// il n'y a pas de sélecteur de fichiers, on les propose dans le menu Insérer.
+#[cfg(target_os = "android")]
+pub fn list_cad_files() -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(boards_dir())
+        .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| matches!(ext_of(p).as_str(), "dwg" | "dxf")).collect())
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+#[cfg(not(target_os = "android"))]
+pub fn list_cad_files() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+/// Choisit une présentation PowerPoint.
+#[cfg(windows)]
+pub fn pick_pptx() -> Option<PathBuf> {
+    rfd::FileDialog::new().set_title("Importer depuis PowerPoint").add_filter("Présentations PowerPoint", &["pptx", "pptm", "ppsx", "potx"]).pick_file()
+}
+#[cfg(not(windows))]
+pub fn pick_pptx() -> Option<PathBuf> {
+    None
+}
+
+/// Présentations PowerPoint du dossier des ardoises (Android, menu Insérer).
+#[cfg(target_os = "android")]
+pub fn list_pptx_files() -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(boards_dir())
+        .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| crate::pptx::is_pptx_path(p)).collect())
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+#[cfg(not(target_os = "android"))]
+pub fn list_pptx_files() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+/// Formes copiées depuis Office (format « Art::GVML ClipFormat » : un zip DrawingML).
+#[cfg(windows)]
+pub fn clipboard_office_shapes() -> Option<Vec<u8>> {
+    use windows::core::w;
+    use windows::Win32::Foundation::{HANDLE, HGLOBAL};
+    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    unsafe {
+        let fmt = RegisterClipboardFormatW(w!("Art::GVML ClipFormat"));
+        if fmt == 0 || IsClipboardFormatAvailable(fmt).is_err() {
+            return None;
+        }
+        OpenClipboard(None).ok()?;
+        let out = (|| {
+            let h: HANDLE = GetClipboardData(fmt).ok()?;
+            let hg = HGLOBAL(h.0);
+            let p = GlobalLock(hg) as *const u8;
+            if p.is_null() {
+                return None;
+            }
+            let n = GlobalSize(hg);
+            let v = std::slice::from_raw_parts(p, n).to_vec();
+            let _ = GlobalUnlock(hg);
+            Some(v)
+        })();
+        let _ = CloseClipboard();
+        out
+    }
+}
+#[cfg(not(windows))]
+pub fn clipboard_office_shapes() -> Option<Vec<u8>> {
+    // Linux / Android : pas de format Office dans le presse-papiers
+    None
+}
+
 #[cfg(windows)]
 pub fn pick_board() -> Option<PathBuf> {
     rfd::FileDialog::new().set_title("Ouvrir une ardoise").add_filter("Ardoise", &["ardoise"]).pick_file()
 }
 #[cfg(not(windows))]
 pub fn pick_board() -> Option<PathBuf> {
+    // Android : pas de sélecteur natif, les ardoises du dossier « Ardoise » sont
+    // listées dans les récentes de l'écran d'accueil (voir `list_boards`).
     None
 }
 
@@ -113,9 +199,14 @@ pub fn pick_board() -> Option<PathBuf> {
 pub fn save_dialog(title: &str, name: &str, filter: (&str, &[&str])) -> Option<PathBuf> {
     rfd::FileDialog::new().set_title(title).set_file_name(name).add_filter(filter.0, filter.1).save_file()
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "android")))]
 pub fn save_dialog(_title: &str, name: &str, _filter: (&str, &[&str])) -> Option<PathBuf> {
     Some(std::env::temp_dir().join(name))
+}
+/// Android : enregistre directement dans le dossier des ardoises (Documents/Ardoise).
+#[cfg(target_os = "android")]
+pub fn save_dialog(_title: &str, name: &str, _filter: (&str, &[&str])) -> Option<PathBuf> {
+    Some(boards_dir().join(name))
 }
 
 #[cfg(windows)]
@@ -148,9 +239,14 @@ pub fn ask_save(title: &str, text: &str) -> Option<bool> {
         _ => None,
     }
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "android")))]
 pub fn ask_save(_title: &str, _text: &str) -> Option<bool> {
     Some(false)
+}
+/// Android : pas de boîte de dialogue bloquante, on enregistre toujours (aucune perte).
+#[cfg(target_os = "android")]
+pub fn ask_save(_title: &str, _text: &str) -> Option<bool> {
+    Some(true)
 }
 
 #[cfg(windows)]
@@ -189,6 +285,7 @@ pub fn print_image(_t: PrintTarget, _img: image::RgbaImage, _title: &str) -> Res
     Err("impression disponible uniquement sous Windows".into())
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
@@ -197,6 +294,105 @@ pub fn data_dir() -> PathBuf {
     let dir = base.join("Ardoise");
     let _ = std::fs::create_dir_all(&dir);
     dir
+}
+
+// ---------------------------------------------------------------- Android
+
+/// Hors Android : pas de stylet géré (ARDOISE_TEST_STYLUS_ERASE=1 pour les tests).
+#[cfg(not(target_os = "android"))]
+pub fn stylus_erasing() -> bool {
+    std::env::var_os("ARDOISE_TEST_STYLUS_ERASE").is_some()
+}
+
+/// Hors Android : uniquement pour les tests (ARDOISE_TEST_INSETS=gauche,haut,droite,bas en pixels).
+#[cfg(not(target_os = "android"))]
+pub fn system_insets_px() -> Option<[f32; 4]> {
+    let v: Vec<f32> = std::env::var("ARDOISE_TEST_INSETS").ok()?.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    (v.len() == 4).then(|| [v[0], v[1], v[2], v[3]])
+}
+
+#[cfg(target_os = "android")]
+struct AndroidEnv {
+    app: winit::platform::android::activity::AndroidApp,
+    vm: usize,
+    activity: usize,
+    data: PathBuf,
+    boards: PathBuf,
+}
+
+#[cfg(target_os = "android")]
+static ANDROID: std::sync::OnceLock<AndroidEnv> = std::sync::OnceLock::new();
+
+/// À appeler au tout début de `android_main`, avant de créer l'application.
+#[cfg(target_os = "android")]
+pub fn android_init(app: &winit::platform::android::activity::AndroidApp) {
+    let data = app.internal_data_path().unwrap_or_else(std::env::temp_dir).join("Ardoise");
+    let _ = std::fs::create_dir_all(&data);
+    // Dossier visible depuis le gestionnaire de fichiers, sinon dossier privé de l'appli.
+    let shared = PathBuf::from("/storage/emulated/0/Documents/Ardoise");
+    let writable = std::fs::create_dir_all(&shared).is_ok() && {
+        let probe = shared.join(".ecriture");
+        let ok = std::fs::write(&probe, b"ok").is_ok();
+        let _ = std::fs::remove_file(&probe);
+        ok
+    };
+    let boards = if writable {
+        shared
+    } else {
+        app.external_data_path().unwrap_or_else(|| data.clone()).join("Ardoises")
+    };
+    let _ = std::fs::create_dir_all(&boards);
+    let _ = ANDROID.set(AndroidEnv { app: app.clone(), vm: app.vm_as_ptr() as usize, activity: app.activity_as_ptr() as usize, data, boards });
+}
+
+/// (JavaVM*, jobject de l'activité) pour les appels JNI.
+#[cfg(target_os = "android")]
+pub fn android_jni() -> Option<(usize, usize)> {
+    ANDROID.get().map(|a| (a.vm, a.activity))
+}
+
+#[cfg(target_os = "android")]
+pub fn data_dir() -> PathBuf {
+    let dir = ANDROID.get().map(|a| a.data.clone()).unwrap_or_else(|| std::env::temp_dir().join("Ardoise"));
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+/// Marges (gauche, haut, droite, bas), en pixels physiques, couvertes par les barres
+/// du système (barre de navigation, barre des tâches des tablettes). Sur une tablette
+/// en paysage, elles cachaient le bas de la barre d'outils et des panneaux.
+#[cfg(target_os = "android")]
+pub fn system_insets_px() -> Option<[f32; 4]> {
+    let a = ANDROID.get()?;
+    let win = a.app.native_window()?;
+    let (w, h) = (win.width(), win.height());
+    let r = a.app.content_rect();
+    if r.right <= r.left || r.bottom <= r.top {
+        return None; // pas encore connu
+    }
+    Some([r.left.max(0) as f32, r.top.max(0) as f32, (w - r.right).max(0) as f32, (h - r.bottom).max(0) as f32])
+}
+
+/// S Pen : bouton latéral maintenu ou bout gomme → la pointe gomme.
+#[cfg(target_os = "android")]
+pub fn stylus_erasing() -> bool {
+    winit::platform::android::stylus_state() & 0b110 != 0
+}
+
+/// Dossier où sont enregistrées les ardoises sur Android.
+#[cfg(target_os = "android")]
+pub fn boards_dir() -> PathBuf {
+    ANDROID.get().map(|a| a.boards.clone()).unwrap_or_else(data_dir)
+}
+
+/// Ardoises présentes dans le dossier des ardoises (les plus récentes d'abord).
+#[cfg(target_os = "android")]
+pub fn list_boards() -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(boards_dir())
+        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| ext_of(p) == "ardoise").collect())
+        .unwrap_or_default();
+    v.sort_by_key(|p| std::cmp::Reverse(std::fs::metadata(p).and_then(|m| m.modified()).ok()));
+    v
 }
 
 // ---------------------------------------------------------------- Windows

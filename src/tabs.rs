@@ -20,7 +20,7 @@ impl App {
         swap_fields!(
             self, d, items, next_id, assets, previews, pending_previews, missing, offset, zoom, need_center, selection, drag,
             editing, edit_focus, crop_mode, crop_for, hovered, undo, redo, last_tag, path, dirty, session_dirty, editing_cell,
-            cell_select_all, table_cursor, insert_anchor, paste_count, guides, snap_hint, minimap_frozen, menu_world, paste_at
+            cell_select_all, table_cursor, insert_anchor, paste_count, guides, snap_hint, minimap_frozen, menu_world, paste_at, cad_frame
         );
     }
 
@@ -403,8 +403,14 @@ impl App {
 
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(bg)).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                let w = ui.available_width().min(980.0);
+                // marge de 16 px minimum : sur téléphone le contenu ne colle plus aux bords
+                let w = (ui.available_width() - 32.0).min(980.0).max(200.0);
                 let side = ((ui.available_width() - w) / 2.0).max(0.0);
+                let narrow = w < 560.0;
+                let touch = crate::layout::is_touch(ui.ctx());
+                // cartes : trois par ligne sur grand écran, pleine largeur sur téléphone
+                let card_w = if narrow { w } else { 220.0 };
+                let sc = |k: &'static str| if touch { "" } else { k };
                 ui.horizontal(|ui| {
                     ui.add_space(side);
                     ui.vertical(|ui| {
@@ -425,18 +431,18 @@ impl App {
                         });
                         ui.add_space(14.0);
 
-                        // ---- grandes cartes
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 14.0;
-                            if start_card(ui, card_bg, border, "+", "Nouvelle ardoise", "Ctrl+N").clicked() {
+                        // ---- grandes cartes (elles passent à la ligne quand la place manque)
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(14.0, 12.0);
+                            if start_card(ui, card_w, card_bg, border, "+", "Nouvelle ardoise", sc("Ctrl+N")).clicked() {
                                 go_new = true;
                             }
-                            if start_card(ui, card_bg, border, "📂", "Ouvrir…", "Ctrl+O").clicked() {
+                            if start_card(ui, card_w, card_bg, border, "📂", "Ouvrir…", sc("Ctrl+O")).clicked() {
                                 go_open = true;
                             }
                             if let Some(prev) = &self.prev_session {
                                 let label = if prev.len() == 1 { "Reprendre la session".to_string() } else { format!("Reprendre la session ({} onglets)", prev.len()) };
-                                if start_card(ui, ACCENT.gamma_multiply(0.18), ACCENT, "⟲", &label, "Entrée").clicked() {
+                                if start_card(ui, card_w, ACCENT.gamma_multiply(0.18), ACCENT, "⟲", &label, sc("Entrée")).clicked() {
                                     go_resume = true;
                                 }
                             }
@@ -462,12 +468,18 @@ impl App {
 
                         // ---- récents
                         ui.add_space(22.0);
-                        ui.horizontal(|ui| {
+                        if narrow {
+                            // téléphone : la recherche passe sous le titre, en pleine largeur
                             ui.label(RichText::new("Récents").size(18.0).strong());
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.add(egui::TextEdit::singleline(&mut self.start_search).hint_text("🔍 Rechercher").desired_width(260.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.start_search).hint_text("🔍 Rechercher").desired_width(w).min_size(vec2(0.0, crate::layout::target(ui.ctx(), 0.0))));
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Récents").size(18.0).strong());
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.add(egui::TextEdit::singleline(&mut self.start_search).hint_text("🔍 Rechercher").desired_width(260.0));
+                                });
                             });
-                        });
+                        }
                         ui.add_space(4.0);
                         let q = self.start_search.to_lowercase();
                         let list: Vec<String> = self.recent.iter().filter(|r| q.is_empty() || r.to_lowercase().contains(&q)).cloned().collect();
@@ -487,7 +499,7 @@ impl App {
                                 let resp = ui
                                     .add_enabled_ui(exists, |ui| {
                                         ui.vertical(|ui| {
-                                            ui.set_width(w - 260.0);
+                                            ui.set_width((w - 260.0).max(140.0));
                                             let l = ui.add(egui::Label::new(RichText::new(format!("📄  {name}")).strong().size(15.0)).sense(Sense::click()).truncate());
                                             ui.label(RichText::new(if exists { folder.clone() } else { format!("{folder}  —  introuvable") }).small().color(weak));
                                             l
@@ -629,7 +641,8 @@ impl App {
             egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    if ui.add(Button::new("🏠").frame(false)).on_hover_text("Accueil : nouvelle, ouvrir, récents").clicked() {
+                    let t = crate::layout::target(ui.ctx(), 0.0);
+                    if ui.add(Button::new("🏠").frame(false).min_size(vec2(t, t))).on_hover_text("Accueil : nouvelle, ouvrir, récents").clicked() {
                         self.actions.push(Action::ShowStart);
                     }
                     for j in 0..self.tabs.len() {
@@ -639,7 +652,8 @@ impl App {
                         let label: String = if title.chars().count() > 26 { title.chars().take(25).collect::<String>() + "…" } else { title.clone() };
                         let font = egui::FontId::proportional(13.5);
                         let galley = ui.painter().layout_no_wrap(label, font, ui.visuals().text_color());
-                        let size = vec2((galley.size().x + 52.0).max(110.0), 30.0);
+                        let touch = crate::layout::is_touch(ui.ctx());
+                        let size = vec2((galley.size().x + if touch { 64.0 } else { 52.0 }).max(110.0), if touch { 44.0 } else { 30.0 });
                         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
                         let fill = if is_active { active_fill } else if resp.hovered() { idle_fill.gamma_multiply(0.92) } else { idle_fill };
                         let p = ui.painter();
@@ -650,9 +664,11 @@ impl App {
                         let text_pos = rect.left_center() + vec2(12.0, -galley.size().y / 2.0);
                         p.galley(text_pos, galley, ui.visuals().text_color());
                         // pastille « modifié » ou croix de fermeture
-                        let xr = egui::Rect::from_center_size(rect.right_center() - vec2(16.0, 0.0), vec2(18.0, 18.0));
+                        let xs = if touch { 36.0 } else { 18.0 };
+                        let xr = egui::Rect::from_center_size(rect.right_center() - vec2(if touch { 22.0 } else { 16.0 }, 0.0), vec2(xs, xs));
                         let xresp = ui.interact(xr, ui.id().with(("tab_close", j)), Sense::click());
-                        let show_x = xresp.hovered() || resp.hovered() || is_active;
+                        // au doigt il n'y a pas de survol : la croix est toujours visible
+                        let show_x = touch || xresp.hovered() || resp.hovered() || is_active;
                         if xresp.hovered() {
                             p.rect_filled(xr, 4.0, Color32::from_black_alpha(30));
                         }
@@ -673,7 +689,7 @@ impl App {
                         resp.on_hover_text(path.map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| format!("{title} (non enregistrée)")));
                         xresp.on_hover_text("Fermer (Ctrl+W)");
                     }
-                    if ui.add(Button::new(RichText::new(" + ").size(16.0)).frame(false)).on_hover_text("Nouvel onglet (Ctrl+T)").clicked() {
+                    if ui.add(Button::new(RichText::new(" + ").size(16.0)).frame(false).min_size(vec2(t, t))).on_hover_text("Nouvel onglet (Ctrl+T)").clicked() {
                         new = true;
                     }
                 });
@@ -702,8 +718,8 @@ impl Doc {
     }
 }
 
-fn start_card(ui: &mut Ui, fill: Color32, border: Color32, icon: &str, title: &str, hint: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(220.0, 130.0), Sense::click());
+fn start_card(ui: &mut Ui, width: f32, fill: Color32, border: Color32, icon: &str, title: &str, hint: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 130.0), Sense::click());
     let p = ui.painter();
     let hover = resp.hovered();
     p.rect_filled(rect, 10.0, fill);

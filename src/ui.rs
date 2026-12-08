@@ -10,6 +10,7 @@ use egui::{
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &Context, raw: &mut egui::RawInput) {
+        crate::layout::apply_system_insets(ctx, raw);
         // On gère nous-mêmes Ctrl+C / Ctrl+X / Ctrl+V pour pouvoir coller images et fichiers.
         let editing_text = ctx.egui_wants_keyboard_input();
         let mut out = Vec::with_capacity(raw.events.len());
@@ -23,7 +24,7 @@ impl eframe::App for App {
                     if editing_text {
                         match k {
                             Key::V => {
-                                if let Ok(mut cb) = arboard::Clipboard::new() {
+                                if let Ok(mut cb) = crate::clipboard::Clipboard::new() {
                                     if let Ok(t) = cb.get_text() {
                                         out.push(Event::Paste(t.replace("\r\n", "\n")));
                                     }
@@ -51,6 +52,8 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        // Android : rien sous la barre de navigation / barre des tâches
+        crate::layout::reserve_system_insets(ui);
         let ctx = ui.ctx().clone();
         self.process_jobs();
         if self.crop_mode && self.selection != [self.crop_for] {
@@ -82,26 +85,47 @@ impl eframe::App for App {
             return;
         }
 
+        self.update_form_factor(&ctx);
+        // pendant l'enregistrement de l'ardoise, les panneaux restent figés (et ancrés)
+        let docked = self.form.docked_panels() || self.rec_layout.is_some();
+        let (lib, layers, props) = self.panels_visible();
         if !self.export_hide_ui {
             self.top_bar(ui);
             self.tab_bar(ui);
-            self.tool_bar(ui);
-            // pendant l'enregistrement de l'ardoise, les panneaux restent figés
-            let (lib, layers, props) = self.panels_visible();
-            if lib {
-                self.library_panel(ui);
+            if self.show_toolbar {
+                self.tool_bar(ui);
             }
             if layers {
                 self.layers_panel(ui);
             }
-            if props {
-                self.props_panel(ui);
+            if docked {
+                if lib {
+                    self.library_panel(ui);
+                }
+                // Toujours affiché sur ordinateur : l'ardoise ne change plus de largeur
+                // à chaque sélection. F4 le masque.
+                if self.show_props {
+                    self.props_panel(ui);
+                }
             }
+        }
+        if self.render.is_none() {
+            self.touch_gestures(&ctx);
         }
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
             self.canvas_ui(ui);
         });
         if !self.export_hide_ui {
+            if !docked {
+                // tablette / téléphone : panneaux flottants au-dessus de l'ardoise
+                if lib {
+                    self.library_overlay(&ctx);
+                }
+                if props {
+                    self.props_overlay(&ctx);
+                }
+            }
+            self.panels_restore_buttons(&ctx);
             self.zoom_widget(&ctx);
             if self.show_minimap {
                 self.minimap(&ctx);
@@ -144,7 +168,8 @@ impl eframe::App for App {
 }
 
 fn swatch(ui: &mut Ui, color: Color32, selected: bool, display: Color32) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+    let side = if crate::layout::is_touch(ui.ctx()) { 34.0 } else { 20.0 };
+    let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click());
     let p = ui.painter();
     if color.a() == 0 {
         p.rect_filled(rect.shrink(2.0), 4.0, Color32::WHITE);
@@ -170,7 +195,8 @@ impl App {
     fn color_row(&self, ui: &mut Ui, current: Color32, colors: &[Color32], allow_none: bool, id: &str) -> Option<Color32> {
         let mut out = None;
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
+            let gap = if crate::layout::is_touch(ui.ctx()) { 6.0 } else { 3.0 };
+            ui.spacing_mut().item_spacing = vec2(gap, gap);
             if allow_none && swatch(ui, Color32::TRANSPARENT, current.a() == 0, Color32::TRANSPARENT) {
                 out = Some(Color32::TRANSPARENT);
             }
@@ -180,6 +206,12 @@ impl App {
                 }
             }
             let mut custom = if current == INK { self.ink(INK) } else { current };
+            // `push_id` crée un sous-Ui qui, lui, ne passe jamais à la ligne : s'il ne
+            // reste pas la place, on change de ligne nous-mêmes. Sinon la rangée
+            // débordait du panneau Propriétés (8 couleurs de notes + ce bouton au doigt).
+            if ui.available_size_before_wrap().x < ui.spacing().interact_size.x.max(44.0) {
+                ui.end_row();
+            }
             ui.push_id(id, |ui| {
                 if egui::color_picker::color_edit_button_srgba(ui, &mut custom, egui::color_picker::Alpha::OnlyBlend).changed() {
                     out = Some(custom);
@@ -238,7 +270,8 @@ impl App {
         });
         ui.horizontal(|ui| {
             for (a, tip) in [(0u8, "Aligner à gauche"), (1, "Centrer"), (2, "Aligner à droite")] {
-                let resp = ui.add_sized([26.0, 24.0], Button::selectable(fx.align == a, "")).on_hover_text(tip);
+                let t = crate::layout::target(ui.ctx(), 26.0);
+                let resp = ui.add_sized([t, crate::layout::target(ui.ctx(), 24.0)], Button::selectable(fx.align == a, "")).on_hover_text(tip);
                 let r = resp.rect.shrink2(vec2(6.0, 6.0));
                 let col = ui.visuals().widgets.inactive.fg_stroke.color;
                 for (n, w) in [(0, 1.0), (1, 0.6), (2, 1.0), (3, 0.6)] {
@@ -258,7 +291,68 @@ impl App {
         });
     }
 
-    fn apply(&mut self, tag: &'static str, mut f: impl FnMut(&mut Item)) {
+    /// Rotation : angle en degrés (éléments « boîte ») et quarts de tour.
+    fn rotation_ui(&mut self, ui: &mut Ui, sel: &[u64], first: &Item) {
+        let items: Vec<&Item> = self.items.iter().filter(|i| sel.contains(&i.id) && !i.locked).collect();
+        if items.is_empty() {
+            return;
+        }
+        let boxes = sel.len() == 1 && items.iter().all(|i| i.rotates_as_box());
+        let pivot = items.iter().map(|i| i.aabb()).reduce(|a, b| a.union(b)).unwrap().center();
+        let inner_text = items.iter().all(|i| i.has_inner_text());
+        ui.label("Rotation");
+        let t = crate::layout::target(ui.ctx(), 24.0);
+        ui.horizontal(|ui| {
+            if boxes {
+                let mut deg = first.rotation.to_degrees();
+                let resp = ui.add(egui::DragValue::new(&mut deg).speed(1.0).range(-180.0..=180.0).suffix("°").max_decimals(1));
+                if resp.changed() {
+                    let a = crate::model::norm_angle(deg.to_radians());
+                    self.apply("rotation", |i| if !i.locked { i.rotation = a });
+                }
+            }
+            let turn = |ui: &mut Ui, label: &str, tip: &str, delta: f32, this: &mut Self| {
+                if ui.add_sized([t + 6.0, t], Button::new(label)).on_hover_text(tip).clicked() {
+                    this.apply("rotate_q", |i| if !i.locked { i.rotate_about(pivot, delta) });
+                }
+            };
+            turn(ui, "↺", "Quart de tour à gauche", -std::f32::consts::FRAC_PI_2, self);
+            turn(ui, "↻", "Quart de tour à droite", std::f32::consts::FRAC_PI_2, self);
+            if boxes && items_rotated(self, sel) && ui.add_sized([t + 6.0, t], Button::new("0°")).on_hover_text("Remettre droit").clicked() {
+                self.apply("rotation", |i| if !i.locked { i.rotation = 0.0 });
+            }
+        });
+        // Rotation du texte des formes et des notes, indépendante de l'élément
+        if inner_text {
+            ui.label("Rotation du texte");
+            let upright = first.text_upright;
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(!upright, |ui| {
+                    let mut deg = first.text_angle.to_degrees();
+                    if ui.add(egui::DragValue::new(&mut deg).speed(1.0).range(-180.0..=180.0).suffix("°").max_decimals(1)).changed() {
+                        let a = crate::model::norm_angle(deg.to_radians());
+                        self.apply("text_angle", |i| if !i.locked { i.text_angle = a });
+                    }
+                    for (label, tip, d) in [("↺", "Texte : quart de tour à gauche", -90f32), ("↻", "Texte : quart de tour à droite", 90.0)] {
+                        if ui.add_sized([t + 6.0, t], Button::new(label)).on_hover_text(tip).clicked() {
+                            let d = d.to_radians();
+                            self.apply("text_angle_q", |i| if !i.locked { i.text_angle = crate::model::norm_angle(i.text_angle + d) });
+                        }
+                    }
+                    if first.text_angle != 0.0 && ui.add_sized([t + 6.0, t], Button::new("0°")).on_hover_text("Texte dans le sens de l'élément").clicked() {
+                        self.apply("text_angle", |i| if !i.locked { i.text_angle = 0.0 });
+                    }
+                });
+            });
+            let mut up = upright;
+            if ui.checkbox(&mut up, "Texte toujours horizontal").on_hover_text("Le texte reste droit même si l'élément est tourné").changed() {
+                self.apply("text_upright", |i| if !i.locked { i.text_upright = up });
+            }
+        }
+        ui.add_space(2.0);
+    }
+
+    pub(crate) fn apply(&mut self, tag: &'static str, mut f: impl FnMut(&mut Item)) {
         self.checkpoint_tag(tag);
         let sel = self.selection.clone();
         for it in self.items.iter_mut().filter(|i| sel.contains(&i.id)) {
@@ -292,6 +386,7 @@ impl App {
                     ui.separator();
                     item(ui, "🖶 Imprimer…", "Ctrl+P", Action::Print, &mut a);
                     item(ui, "Exporter en image PNG…", "Ctrl+E", Action::ExportPng, &mut a);
+                    item(ui, "📐 Exporter en DWG / DXF…", "", Action::ExportCad, &mut a);
                     ui.separator();
                     if ui.button("Quitter").clicked() {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -327,6 +422,8 @@ impl App {
                     item(ui, "📷 Capture d'écran", "F8", Action::ScreenCapture, &mut a);
                     item(ui, "⏺ Filmer l'ardoise (vidéo)", "F9", Action::RecordBoard, &mut a);
                     item(ui, "📄 Fichier / PDF…", "", Action::InsertFile, &mut a);
+                    item(ui, "📐 Dessin DWG / DXF…", "", Action::InsertCad, &mut a);
+                    item(ui, "📽 Présentation PowerPoint…", "", Action::InsertPptx, &mut a);
                     item(ui, "🔗 Lien web…", "Ctrl+K", Action::InsertLink, &mut a);
                     if ui.add(Button::new("★ Bibliothèque de formes").shortcut_text("I")).clicked() {
                         self.show_library = true;
@@ -345,7 +442,18 @@ impl App {
                     }
                 });
                 ui.menu_button("Affichage", |ui| {
-                    ui.set_min_width(240.0);
+                    ui.set_min_width(260.0);
+                    if ui.add(Button::new("Plein écran").shortcut_text("F11")).on_hover_text("Remplit l'écran où se trouve la fenêtre").clicked() {
+                        self.toggle_fullscreen();
+                        ui.close();
+                    }
+                    if ui.add(egui::Checkbox::new(&mut self.show_toolbar, "Barre d'outils  (F3)")).changed() {
+                        self.save_settings();
+                    }
+                    if ui.add(egui::Checkbox::new(&mut self.show_props, "Panneau des propriétés  (F4)")).changed() {
+                        self.save_settings();
+                    }
+                    ui.separator();
                     item(ui, "Tout afficher", "Ctrl+1", Action::ZoomFit, &mut a);
                     item(ui, "Zoom 100 %", "Ctrl+0", Action::Zoom100, &mut a);
                     item(ui, "Zoom avant", "Ctrl++", Action::ZoomIn, &mut a);
@@ -363,6 +471,11 @@ impl App {
                         a.push(Action::ToggleLayers);
                     }
                     ui.checkbox(&mut self.snap_guides, "Repères d'alignement magnétiques");
+                    if ui.checkbox(&mut self.touch_mode, "Mode tactile (grandes commandes)").on_hover_text("Commandes de 44 px, poignées agrandies : pour un écran tactile ou une tablette").changed() {
+                        self.touch_auto_done = true;
+                        self.apply_theme();
+                        self.save_settings();
+                    }
                     if ui.checkbox(&mut self.dark, "Thème sombre").changed() {
                         self.apply_theme();
                         self.save_settings();
@@ -373,11 +486,15 @@ impl App {
                         self.show_help = true;
                         ui.close();
                     }
-                    ui.label(RichText::new("Ardoise 1.1").weak());
+                    ui.label(RichText::new(concat!("Ardoise ", env!("CARGO_PKG_VERSION"))).weak());
                 });
                 self.actions.extend(a);
 
+                // téléphone : seuls annuler / rétablir / enregistrer restent dans la barre
+                // (thème, aide et impression sont dans les menus), sinon tout se chevauche
+                let compact = self.form == crate::layout::FormFactor::Phone;
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if !compact {
                     if ui.button(if self.dark { "☀" } else { "🌙" }).on_hover_text("Basculer clair / sombre").clicked() {
                         self.dark = !self.dark;
                         self.apply_theme();
@@ -387,6 +504,7 @@ impl App {
                         self.show_help = !self.show_help;
                     }
                     ui.separator();
+                    }
                     if ui.add_enabled(!self.redo.is_empty(), Button::new("↪")).on_hover_text("Rétablir (Ctrl+Y)").clicked() {
                         self.actions.push(Action::Redo);
                     }
@@ -396,7 +514,7 @@ impl App {
                     if ui.button("💾").on_hover_text("Enregistrer (Ctrl+S)").clicked() {
                         self.actions.push(Action::Save);
                     }
-                    if ui.button("🖶").on_hover_text("Imprimer (Ctrl+P)").clicked() {
+                    if !compact && ui.button("🖶").on_hover_text("Imprimer (Ctrl+P)").clicked() {
                         self.actions.push(Action::Print);
                     }
                 });
@@ -407,11 +525,16 @@ impl App {
     // ------------------------------------------------------------ outils
 
     fn tool_bar(&mut self, ui: &mut Ui) {
-        egui::Panel::left("tools").resizable(false).exact_size(54.0).show(ui, |ui| {
+        let touch = crate::layout::is_touch(ui.ctx());
+        // bw × bh : taille d'un bouton de la barre (44 px au doigt)
+        let (bw, bh) = if touch { (44.0f32, 44.0f32) } else { (40.0f32, 34.0f32) };
+        egui::Panel::left("tools").resizable(false).exact_size(bw + 14.0).show(ui, |ui| {
+            // la barre défile quand la fenêtre est trop basse (sinon les derniers outils disparaissent)
+            egui::ScrollArea::vertical().id_salt("tools_scroll").show(ui, |ui| {
             ui.add_space(6.0);
             ui.vertical_centered(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
-                let tools: [(Tool, &str); 13] = [
+                let tools: [(Tool, &str); 16] = [
                     (Tool::Select, "Sélection (V)\nCliquer, glisser, redimensionner"),
                     (Tool::Hand, "Main (H)\nAstuce : Espace + glisser ou clic molette"),
                     (Tool::Text, "Texte (T)\nAstuce : double-cliquez n'importe où"),
@@ -421,16 +544,19 @@ impl App {
                     (Tool::Shape(ShapeKind::Diamond), "Losange (D)"),
                     (Tool::Arrow, "Flèche (A)\nPartez d'un élément et relâchez sur un autre : la flèche reste accrochée"),
                     (Tool::Connector, "Connecteur coudé (C)\nRelie deux éléments à angle droit"),
-                    (Tool::Line, "Ligne (L)"),
+                    (Tool::Line, "Ligne (L)\nS'accroche aux points des dessins DWG (Ctrl = sans accroche)"),
+                    (Tool::Measure, "Cote (Q)\nGlissez d'un point à l'autre : la longueur réelle s'affiche.\nLes extrémités s'accrochent aux points des dessins DWG / DXF."),
+                    (Tool::Trim, "Ajuster / couper (J)\nCliquez la partie d'une ligne à enlever : elle est coupée aux intersections avec les autres lignes (comme AJUSTER / TRIM dans AutoCAD)."),
                     (Tool::Pen, "Crayon (P)"),
                     (Tool::Marker, "Surligneur (M)"),
+                    (Tool::Eraser, "Gomme (E)\nEfface une partie des traits du crayon et du surligneur.\nS Pen : maintenez le bouton du stylet pour gommer."),
                     (Tool::Laser, "Pointeur laser (K)\nPour les réunions : maintenez le clic, la traînée s'efface toute seule.\nRien n'est ajouté à l'ardoise."),
                 ];
                 for (t, tip) in tools {
                     let sel = self.tool == t;
-                    let resp = ui.add_sized([40.0, 34.0], Button::selectable(sel, "")).on_hover_text(tip);
+                    let resp = ui.add_sized([bw, bh], Button::selectable(sel, "")).on_hover_text(tip);
                     let col = if sel { ui.visuals().selection.stroke.color } else { ui.visuals().widgets.inactive.fg_stroke.color };
-                    paint_tool_icon(ui.painter(), resp.rect.shrink2(vec2(10.0, 7.0)), t, col);
+                    paint_tool_icon(ui.painter(), resp.rect.shrink2(vec2((bw - 20.0) / 2.0, (bh - 20.0) / 2.0)), t, col);
                     if resp.clicked() {
                         self.stop_edit();
                         self.tool = t;
@@ -439,9 +565,9 @@ impl App {
                 ui.separator();
                 let col = ui.visuals().widgets.inactive.fg_stroke.color;
                 // bibliothèque
-                let resp = ui.add_sized([40.0, 34.0], Button::selectable(self.show_library, "")).on_hover_text("Bibliothèque de formes (I)\nOrganigramme, réseau & informatique, UML, pictogrammes…");
+                let resp = ui.add_sized([bw, bh], Button::selectable(self.show_library, "")).on_hover_text("Bibliothèque de formes (I)\nOrganigramme, réseau & informatique, UML, pictogrammes…");
                 {
-                    let r = resp.rect.shrink2(vec2(10.0, 7.0));
+                    let r = egui::Rect::from_center_size(resp.rect.center(), vec2(20.0, 20.0));
                     let p = ui.painter();
                     let c = if self.show_library { ui.visuals().selection.stroke.color } else { col };
                     p.rect_stroke(egui::Rect::from_min_size(r.min, vec2(9.0, 9.0)), 1.0, Stroke::new(1.5, c), StrokeKind::Middle);
@@ -450,52 +576,70 @@ impl App {
                 }
                 if resp.clicked() {
                     self.show_library = !self.show_library;
-                }
-                let inserts: [(&str, &str, Action); 4] = [
-                    ("🖼", "Insérer une image\nou Ctrl+V / glisser-déposer", Action::InsertImage),
-                    ("📷", "Capture d'écran (F8)\nPhotographie tous les écrans, tracez la zone : elle est insérée automatiquement\nMode « Texte » : extrait le texte de la zone\nMode « Vidéo » : filme la zone en MP4 avec votre voix", Action::ScreenCapture),
-                    ("📎", "Insérer un fichier ou un PDF\nou glisser-déposer", Action::InsertFile),
-                    ("🔗", "Insérer un lien web (Ctrl+K)", Action::InsertLink),
-                ];
-                for (icon, tip, act) in inserts {
-                    let is_shot = matches!(act, Action::ScreenCapture);
-                    if ui.add_sized([40.0, 34.0], Button::new(RichText::new(icon).size(18.0))).on_hover_text(tip).clicked() {
-                        self.actions.push(act);
+                    // tablette / téléphone : on replie les propriétés pour laisser voir l'ardoise
+                    if self.show_library && !self.form.docked_panels() {
+                        self.props_collapsed = true;
                     }
-                    if is_shot {
-                        // ⏺ filmer l'ardoise (devient ■ pendant l'enregistrement)
-                        let rec = matches!(self.rec, crate::shot::RecState::Recording { board: true, .. });
-                        let tip = if rec {
-                            "Arrêter l'enregistrement (F9)"
-                        } else {
-                            "Filmer l'ardoise en vidéo (F9)\nFilme la zone de dessin avec votre voix : dessinez, utilisez le laser (K), expliquez.\nF9 à nouveau pour arrêter. La vidéo MP4 va dans Vidéos\\Ardoise."
-                        };
-                        let resp = ui.add_sized([40.0, 34.0], Button::selectable(rec, "")).on_hover_text(tip);
-                        let c = resp.rect.center();
-                        let red = Color32::from_rgb(220, 38, 38);
-                        if rec {
-                            ui.painter().rect_filled(egui::Rect::from_center_size(c, vec2(11.0, 11.0)), 2.0, red);
-                        } else {
-                            ui.painter().circle_stroke(c, 8.5, Stroke::new(1.5, col));
-                            ui.painter().circle_filled(c, 5.0, red);
+                    self.save_settings();
+                }
+                // Insérer : un seul bouton « + » avec des libellés en clair (image, capture,
+                // vidéo, fichier, lien, tableau) au lieu de six icônes difficiles à distinguer.
+                let resp = ui.add_sized([bw, bh], Button::new(RichText::new("+").size(24.0))).on_hover_text("Insérer : image, capture, vidéo, fichier, lien, tableau…");
+                egui::Popup::menu(&resp).align(egui::RectAlign::RIGHT_START).show(|ui| {
+                    ui.set_min_width(250.0);
+                    let mut item = |ui: &mut Ui, label: &str, sc: &str, act: Action| {
+                        if ui.add(Button::new(label).shortcut_text(sc)).clicked() {
+                            self.actions.push(act);
+                            ui.close();
                         }
-                        if resp.clicked() {
-                            self.actions.push(Action::RecordBoard);
-                        }
+                    };
+                    item(ui, "🖼  Image…", "Ctrl+V", Action::InsertImage);
+                    item(ui, "📷  Capture d'écran", "F8", Action::ScreenCapture);
+                    item(ui, "⏺  Filmer l'ardoise (vidéo)", "F9", Action::RecordBoard);
+                    item(ui, "📎  Fichier ou PDF…", "", Action::InsertFile);
+                    if cfg!(target_os = "android") {
+                        let files = platform::list_cad_files();
+                        ui.menu_button("📐  Dessin DWG / DXF", |ui| {
+                            if files.is_empty() {
+                                ui.label(RichText::new("Copiez vos fichiers .dwg / .dxf dans Documents/Ardoise : ils apparaîtront ici.").weak().small());
+                            }
+                            for (k, f) in files.iter().enumerate() {
+                                item(ui, &platform::file_name(&f.to_string_lossy()), "", Action::InsertCadIndex(k));
+                            }
+                        });
+                    } else {
+                        item(ui, "📐  Dessin DWG / DXF…", "", Action::InsertCad);
+                    }
+                    if cfg!(target_os = "android") {
+                        let files = platform::list_pptx_files();
+                        ui.menu_button("📽  Présentation PowerPoint", |ui| {
+                            if files.is_empty() {
+                                ui.label(RichText::new("Copiez vos fichiers .pptx dans Documents/Ardoise : ils apparaîtront ici.").weak().small());
+                            }
+                            for (k, f) in files.iter().enumerate() {
+                                item(ui, &platform::file_name(&f.to_string_lossy()), "", Action::InsertPptxIndex(k));
+                            }
+                        });
+                    } else {
+                        item(ui, "📽  Présentation PowerPoint…", "", Action::InsertPptx);
+                    }
+                    item(ui, "🔗  Lien web…", "Ctrl+K", Action::InsertLink);
+                    item(ui, "▦  Tableau", "", Action::InsertTable);
+                    item(ui, "📊  Tableau depuis Excel / CSV…", "", Action::ImportTable);
+                    ui.separator();
+                    ui.label(RichText::new("Astuce : collez (Ctrl+V) ou glissez-déposez images, fichiers et cellules Excel directement sur l'ardoise.").weak().small());
+                });
+                // pendant l'enregistrement de l'ardoise : bouton ■ toujours visible pour arrêter
+                if matches!(self.rec, crate::shot::RecState::Recording { board: true, .. }) {
+                    let resp = ui.add_sized([bw, bh], Button::selectable(true, "")).on_hover_text("Arrêter l'enregistrement (F9)");
+                    let c = resp.rect.center();
+                    ui.painter().rect_filled(egui::Rect::from_center_size(c, vec2(11.0, 11.0)), 2.0, Color32::from_rgb(220, 38, 38));
+                    if resp.clicked() {
+                        self.actions.push(Action::RecordBoard);
                     }
                 }
-                let resp = ui.add_sized([40.0, 34.0], Button::new("")).on_hover_text("Insérer un tableau\nAstuce : collez directement des cellules copiées depuis Excel (Ctrl+V)");
-                {
-                    let r = egui::Rect::from_center_size(resp.rect.center(), vec2(19.0, 15.0));
-                    let p = ui.painter();
-                    p.rect_stroke(r, 1.0, Stroke::new(1.5, col), StrokeKind::Middle);
-                    p.rect_filled(egui::Rect::from_min_max(r.min, pos2(r.max.x, r.min.y + 4.0)), 1.0, col);
-                    p.line_segment([pos2(r.min.x, r.center().y + 2.0), pos2(r.max.x, r.center().y + 2.0)], Stroke::new(1.0, col));
-                    p.line_segment([pos2(r.center().x, r.min.y), pos2(r.center().x, r.max.y)], Stroke::new(1.0, col));
-                }
-                if resp.clicked() {
-                    self.actions.push(Action::InsertTable);
-                }
+                ui.add_space(6.0);
+            });
             });
         });
     }
@@ -505,12 +649,41 @@ impl App {
     fn library_panel(&mut self, ui: &mut Ui) {
         egui::Panel::left("library").resizable(false).exact_size(246.0).show(ui, |ui| {
             ui.set_max_width(234.0);
+            self.library_contents(ui, None);
+        });
+    }
+
+    /// Bibliothèque flottante (tablette / téléphone) : elle passe au-dessus de l'ardoise
+    /// au lieu de la rétrécir, et se referme après l'insertion d'une forme.
+    fn library_overlay(&mut self, ctx: &Context) {
+        // pendant le glisser d'une forme, le panneau s'efface pour laisser voir l'ardoise
+        if egui::DragAndDrop::has_payload_of_type::<LibItem>(ctx) {
+            return;
+        }
+        let c = self.canvas;
+        let w = if self.form == crate::layout::FormFactor::Phone { (c.width() - 16.0).max(200.0) } else { 280.0f32.min(c.width() - 16.0) };
+        let h = (c.height() - 16.0).max(120.0);
+        egui::Area::new(egui::Id::new("library_overlay"))
+            .fixed_pos(c.left_top() + vec2(8.0, 8.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).corner_radius(CornerRadius::same(10)).inner_margin(10.0).show(ui, |ui| {
+                    ui.set_width(w - 20.0);
+                    self.library_contents(ui, Some(h - 130.0));
+                });
+            });
+    }
+
+    fn library_contents(&mut self, ui: &mut Ui, scroll_h: Option<f32>) {
+        {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.heading("Formes");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("✖").on_hover_text("Fermer (I)").clicked() {
+                    let t = crate::layout::target(ui.ctx(), 22.0);
+                    if ui.add(Button::new("✖").frame(false).min_size(vec2(t, t))).on_hover_text("Fermer (I)").clicked() {
                         self.show_library = false;
+                        self.save_settings();
                     }
                 });
             });
@@ -518,7 +691,11 @@ impl App {
             ui.label(RichText::new("Cliquez ou glissez sur l'ardoise").weak().small());
             ui.add_space(2.0);
             let q = self.library_search.trim().to_lowercase();
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            let mut sa = egui::ScrollArea::vertical();
+            if let Some(h) = scroll_h {
+                sa = sa.max_height(h).min_scrolled_height(h);
+            }
+            sa.show(ui, |ui| {
                 for (cat, kinds) in crate::stencils::LIBRARY {
                     let list: Vec<ShapeKind> = kinds.iter().copied().filter(|k| q.is_empty() || k.label().to_lowercase().contains(&q) || cat.to_lowercase().contains(&q)).collect();
                     if list.is_empty() {
@@ -549,11 +726,12 @@ impl App {
                     });
                 }
             });
-        });
+        }
     }
 
     fn lib_tile(&mut self, ui: &mut Ui, item: LibItem, tip: &str) {
-        let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click_and_drag());
+        let side = crate::layout::target(ui.ctx(), 40.0);
+        let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click_and_drag());
         let p = ui.painter();
         if resp.hovered() {
             p.rect_filled(rect, 6.0, ui.visuals().widgets.hovered.weak_bg_fill);
@@ -561,9 +739,12 @@ impl App {
         match item {
             LibItem::Shape(k) => {
                 let ds = k.default_size();
-                let s = (31.0 / ds.x).min(31.0 / ds.y);
+                let s = ((side - 9.0) / ds.x).min((side - 9.0) / ds.y);
                 let inner = egui::Rect::from_center_size(rect.center() - if k.label_pos() == crate::stencils::LabelPos::Below { vec2(0.0, 0.0) } else { Vec2::ZERO }, ds * s);
-                crate::stencils::draw(p, k, inner, Stroke::new(1.1, k.default_stroke()), k.default_fill(), false);
+                // en thème sombre, contour clair : sinon les formes sans remplissage
+                // (acteur UML, pictogrammes) disparaissent sur le fond du panneau
+                let stroke = if self.dark { Color32::from_gray(200) } else { k.default_stroke() };
+                crate::stencils::draw(p, k, inner, Stroke::new(1.1, stroke), k.default_fill(), false);
             }
             LibItem::Glyph(g) => {
                 p.text(rect.center(), Align2::CENTER_CENTER, g, FontId::proportional(22.0), self.ink(INK));
@@ -579,24 +760,245 @@ impl App {
                 LibItem::Shape(k) => self.insert_stencil(k, None),
                 LibItem::Glyph(g) => self.insert_icon(g, None),
             }
+            // panneau flottant : on le referme pour voir la forme insérée
+            if !self.form.docked_panels() {
+                self.show_library = false;
+            }
         }
     }
 
     // ------------------------------------------------------------ propriétés
 
     fn props_panel(&mut self, ui: &mut Ui) {
-        egui::Panel::right("props").resizable(false).exact_size(252.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
+        // Au doigt, les commandes font 44 px : 252 px ne suffisaient plus et le contenu
+        // débordait de l'écran (Galaxy Tab en paysage).
+        let w = if crate::layout::is_touch(ui.ctx()) { 340.0 } else { 252.0 };
+        egui::Panel::right("props").resizable(false).exact_size(w).show(ui, |ui| {
+            // `both` : la zone ne prend jamais plus que la largeur du panneau. Avec
+            // `vertical`, un contenu trop large agrandissait le panneau, qu'egui
+            // décalait alors hors de l'écran (moitié gauche coupée sur tablette).
+            egui::ScrollArea::both().auto_shrink([false, true]).show(ui, |ui| {
+                ui.set_max_width(ui.available_width());
                 ui.add_space(6.0);
-                if self.selection.is_empty() {
-                    self.tool_style_ui(ui);
-                } else {
-                    self.selection_layers_ui(ui);
-                    self.selection_ui(ui);
-                }
+                self.props_contents(ui);
                 ui.add_space(10.0);
             });
         });
+    }
+
+    /// Contenu du panneau des propriétés : d'abord ce que l'on modifie le plus
+    /// (couleurs, texte, disposition), puis les calques de la sélection, repliés.
+    fn props_contents(&mut self, ui: &mut Ui) {
+        if self.edit_cmd.is_some() {
+            self.edit_cmd_panel(ui);
+        } else if self.selection.is_empty() {
+            self.tool_style_ui(ui);
+        } else {
+            self.selection_ui(ui);
+            ui.add_space(6.0);
+            ui.label(RichText::new("Modifier (CAO)").strong()).on_hover_text("Avec un point de base qui s'accroche aux points du dessin, comme dans AutoCAD");
+            ui.horizontal_wrapped(|ui| {
+                use crate::cad_edit::EditOp;
+                for (op, t) in [(EditOp::Move, "↔ Déplacer"), (EditOp::Copy, "📋 Copier"), (EditOp::Rotate, "⟳ Rotation"), (EditOp::Scale, "🔍 Échelle")] {
+                    if ui.button(t).clicked() {
+                        self.actions.push(Action::EditCmd(op));
+                    }
+                }
+                if ui.button("✂ Ajuster").on_hover_text("Outil Ajuster / couper (J)").clicked() {
+                    self.selection.clear();
+                    self.tool = Tool::Trim;
+                }
+            });
+            ui.add_space(6.0);
+            ui.separator();
+            self.selection_layers_ui(ui);
+        }
+    }
+
+    /// Propriétés flottantes (tablette : à droite ; téléphone : volet en bas).
+    /// Repliables pour libérer l'ardoise ; l'ardoise garde toujours sa taille.
+    fn props_overlay(&mut self, ctx: &Context) {
+        let c = self.canvas;
+        let phone = self.form == crate::layout::FormFactor::Phone;
+        let (pos, pivot, w, max_h) = if phone {
+            (c.left_bottom(), Align2::LEFT_BOTTOM, c.width(), (c.height() * 0.45).max(160.0))
+        } else {
+            (c.right_top() + vec2(-8.0, 8.0), Align2::RIGHT_TOP, 272.0f32.min(c.width() - 16.0), (c.height() - 16.0).max(160.0))
+        };
+        let radius = if phone { CornerRadius { nw: 14, ne: 14, sw: 0, se: 0 } } else { CornerRadius::same(10) };
+        egui::Area::new(egui::Id::new("props_overlay"))
+            .fixed_pos(pos)
+            .pivot(pivot)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).corner_radius(radius).inner_margin(10.0).show(ui, |ui| {
+                    ui.set_width(w - 20.0);
+                    if phone {
+                        // poignée du volet : signale qu'il se replie (comme les volets Android / iOS)
+                        let (r, resp) = ui.allocate_exact_size(vec2(w - 20.0, 10.0), Sense::click());
+                        let bar = egui::Rect::from_center_size(r.center(), vec2(36.0, 4.0));
+                        ui.painter().rect_filled(bar, 2.0, ui.visuals().weak_text_color().gamma_multiply(0.6));
+                        if resp.clicked() {
+                            self.props_collapsed = !self.props_collapsed;
+                        }
+                    }
+                    let title = if self.selection.is_empty() { "Outil" } else { "Propriétés" };
+                    let toggle = ui
+                        .horizontal(|ui| {
+                            ui.label(RichText::new(title).strong());
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let (icon, tip) = if self.props_collapsed { ("⏶", "Afficher les propriétés") } else { ("⏷", "Replier les propriétés") };
+                                let t = crate::layout::target(ui.ctx(), 26.0);
+                                ui.add(Button::new(icon).min_size(vec2(t, t))).on_hover_text(tip).clicked()
+                            })
+                            .inner
+                        })
+                        .inner;
+                    if toggle {
+                        self.props_collapsed = !self.props_collapsed;
+                    }
+                    if !self.props_collapsed {
+                        ui.separator();
+                        egui::ScrollArea::vertical().max_height(max_h - 60.0).min_scrolled_height(max_h - 60.0).show(ui, |ui| {
+                            self.props_contents(ui);
+                            ui.add_space(6.0);
+                        });
+                    }
+                });
+            });
+    }
+
+    /// Deux doigts : déplacer la vue (le pincement pour zoomer est géré par l'ardoise).
+    /// Le premier doigt a pu commencer un trait ou un déplacement : on l'annule.
+    fn touch_gestures(&mut self, ctx: &Context) {
+        let Some(mt) = ctx.multi_touch().filter(|m| m.num_touches >= 2) else {
+            self.touch_rotate = None;
+            return;
+        };
+        let over = ctx.input(|i| i.pointer.hover_pos()).map(|p| self.canvas.contains(p)).unwrap_or(true);
+        if !over && self.touch_rotate.is_none() {
+            return;
+        }
+        // Début du geste : deux doigts posés sur la sélection → on la tourne
+        // (et on la déplace) au lieu de faire défiler l'ardoise.
+        if self.touch_rotate.is_none() {
+            let w = self.to_world(mt.center_pos);
+            let on_sel = self.hit_test(w).map(|id| self.selection.contains(&id)).unwrap_or(false);
+            let pivot = self
+                .items
+                .iter()
+                .filter(|i| self.selection.contains(&i.id) && !i.locked)
+                .map(|i| i.aabb())
+                .reduce(|a, b| a.union(b))
+                .map(|r| r.center());
+            self.touch_rotate = Some(match (on_sel, pivot) {
+                (true, Some(p)) => {
+                    self.checkpoint();
+                    Some(p)
+                }
+                _ => None,
+            });
+        }
+        match std::mem::take(&mut self.drag) {
+            Drag::Draw { id } | Drag::Create { id, .. } => {
+                self.items.retain(|i| i.id != id);
+                self.selection.retain(|s| *s != id);
+                if self.editing == Some(id) {
+                    self.editing = None;
+                }
+            }
+            Drag::Move { orig, .. } | Drag::ResizeMulti { orig, .. } => {
+                for o in orig {
+                    if let Some(it) = self.item_mut(o.id) {
+                        *it = o;
+                    }
+                }
+            }
+            Drag::Resize { orig, .. } => {
+                if let Some(it) = self.item_mut(orig.id) {
+                    *it = orig;
+                }
+            }
+            _ => {}
+        }
+        self.guides.clear();
+        if let Some(Some(pivot)) = self.touch_rotate {
+            let mv = mt.translation_delta / self.zoom;
+            let np = pivot + mv;
+            let sel = self.selection.clone();
+            for it in self.items.iter_mut().filter(|i| sel.contains(&i.id) && !i.locked) {
+                it.translate(mv);
+                it.rotate_about(np, mt.rotation_delta);
+            }
+            self.touch_rotate = Some(Some(np));
+            self.mark_dirty();
+        } else {
+            self.offset -= mt.translation_delta / self.zoom;
+        }
+        ctx.request_repaint();
+    }
+
+    /// Barre d'outils ou propriétés masquées : un petit bouton sur le bord de l'ardoise
+    /// les fait revenir (indispensable au doigt, sans clavier). En plein écran, un
+    /// bouton permet aussi d'en sortir.
+    fn panels_restore_buttons(&mut self, ctx: &Context) {
+        let t = crate::layout::target(ctx, 28.0);
+        let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        if !self.show_toolbar {
+            egui::Area::new(egui::Id::new("restore_toolbar"))
+                .fixed_pos(self.canvas.left_top() + vec2(8.0, 8.0))
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    if ui.add(Button::new(RichText::new("☰").size(16.0)).min_size(vec2(t, t))).on_hover_text("Afficher la barre d'outils (F3)").clicked() {
+                        self.show_toolbar = true;
+                        self.save_settings();
+                    }
+                });
+        }
+        if fullscreen {
+            egui::Area::new(egui::Id::new("exit_fullscreen"))
+                .fixed_pos(self.canvas.center_top() + vec2(0.0, 8.0))
+                .pivot(Align2::CENTER_TOP)
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    if ui.add(Button::new("Quitter le plein écran").min_size(vec2(0.0, t))).on_hover_text("F11").clicked() {
+                        self.toggle_fullscreen();
+                    }
+                });
+        }
+        let props_hidden = !self.show_props;
+        if props_hidden {
+            let pos = if self.form == crate::layout::FormFactor::Phone { self.canvas.right_top() + vec2(-8.0, 8.0 + t + 16.0) } else { self.canvas.right_top() + vec2(-8.0, 8.0) };
+            egui::Area::new(egui::Id::new("restore_props"))
+                .fixed_pos(pos)
+                .pivot(Align2::RIGHT_TOP)
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    if ui.add(Button::new("Propriétés").min_size(vec2(0.0, t))).on_hover_text("Afficher le panneau des propriétés (F4)").clicked() {
+                        self.show_props = true;
+                        self.save_settings();
+                    }
+                });
+        }
+    }
+
+    /// Format de la fenêtre et passage automatique en mode tactile au premier toucher.
+    fn update_form_factor(&mut self, ctx: &Context) {
+        let form = crate::layout::FormFactor::of(ctx);
+        if form != self.form {
+            // en quittant l'ordinateur, la bibliothèque flottante démarre fermée
+            if self.form.docked_panels() && !form.docked_panels() {
+                self.show_library = false;
+            }
+            self.form = form;
+        }
+        if !self.touch_mode && !self.touch_auto_done && ctx.input(|i| i.any_touches()) {
+            self.touch_auto_done = true;
+            self.touch_mode = true;
+            self.apply_theme();
+            self.save_settings();
+            self.toast("Mode tactile activé : commandes agrandies (Affichage → Mode tactile pour le désactiver)");
+        }
     }
 
     fn tool_style_ui(&mut self, ui: &mut Ui) {
@@ -635,6 +1037,9 @@ impl App {
             Tool::Line => "Ligne",
             Tool::Pen => "Crayon",
             Tool::Marker => "Surligneur",
+            Tool::Eraser => "Gomme",
+            Tool::Measure => "Cote",
+            Tool::Trim => "Ajuster / couper",
             _ => "",
         };
         ui.heading(name);
@@ -642,10 +1047,34 @@ impl App {
         ui.add_space(6.0);
         match self.tool {
             Tool::Note => {
+                ui.label("Forme de la note");
+                ui.horizontal_wrapped(|ui| {
+                    for ns in NoteShape::ALL {
+                        let t = crate::layout::target(ui.ctx(), 30.0);
+                        let resp = ui.add_sized([t + 8.0, t], Button::selectable(self.style.note_shape == ns, "")).on_hover_text(ns.label());
+                        paint_note_shape_icon(ui.painter(), resp.rect.shrink(6.0), ns, ui.visuals().text_color());
+                        if resp.clicked() {
+                            self.style.note_shape = ns;
+                        }
+                    }
+                });
                 ui.label("Couleur de la note");
                 if let Some(c) = self.color_row(ui, self.style.note_color, &NOTE_COLORS, false, "tn") {
                     self.style.note_color = c;
                 }
+            }
+            Tool::Trim => {
+                ui.label(RichText::new("Cliquez la partie d'une ligne à enlever : elle est coupée aux intersections avec les autres lignes et cercles (aussi ceux d'un DWG). Sans intersection, la ligne entière est supprimée. Ctrl+Z pour revenir.").weak().small());
+                ui.label(RichText::new("Pour couper les lignes d'un DWG lui-même, décomposez-le d'abord (Propriétés, « Modifier le dessin »).").weak().small());
+            }
+            Tool::Measure => {
+                ui.label(RichText::new("Glissez d'un point à l'autre. Les extrémités s'accrochent aux extrémités, milieux et centres du dessin (carré vert). Maj = horizontal / vertical / 45°, Ctrl = sans accroche.").weak().small());
+                ui.label(RichText::new("La longueur est donnée à l'échelle du dessin DWG / DXF placé dessous.").weak().small());
+            }
+            Tool::Eraser => {
+                ui.label("Taille de la gomme");
+                ui.add(egui::Slider::new(&mut self.style.eraser, 4.0..=80.0).suffix(" px"));
+                ui.label(RichText::new("Efface seulement la partie touchée des traits du crayon et du surligneur.").small().weak());
             }
             Tool::Marker => {
                 ui.label("Couleur");
@@ -716,6 +1145,7 @@ impl App {
         }
         ui.add_space(4.0);
         let z = self.zoom;
+        self.rotation_ui(ui, &sel, &first);
 
         if same_kind {
             match &first.kind {
@@ -741,7 +1171,20 @@ impl App {
                     let _ = bold;
                     self.text_style_ui(ui, false);
                 }
-                Kind::Note { color, size, .. } => {
+                Kind::Note { color, size, shape, .. } => {
+                    ui.label("Forme");
+                    let cur = *shape;
+                    ui.horizontal_wrapped(|ui| {
+                        for ns in NoteShape::ALL {
+                            let t = crate::layout::target(ui.ctx(), 30.0);
+                            let resp = ui.add_sized([t + 8.0, t], Button::selectable(cur == ns, "")).on_hover_text(ns.label());
+                            paint_note_shape_icon(ui.painter(), resp.rect.shrink(6.0), ns, ui.visuals().text_color());
+                            if resp.clicked() {
+                                self.style.note_shape = ns;
+                                self.apply("note_shape", |i| if let Kind::Note { shape, .. } = &mut i.kind { *shape = ns });
+                            }
+                        }
+                    });
                     ui.label("Couleur");
                     if let Some(c) = self.color_row(ui, *color, &NOTE_COLORS, false, "n") {
                         self.style.note_color = c;
@@ -804,6 +1247,18 @@ impl App {
                     if ui.add(egui::Slider::new(&mut px, 6.0..=120.0).suffix(" px").logarithmic(true).clamping(egui::SliderClamping::Never)).changed() {
                         let ns = px / z;
                         self.apply("size", |i| if let Kind::Shape { size, .. } = &mut i.kind { *size = ns });
+                    }
+                }
+                Kind::Arrow { dim: Some(_), color, .. } => {
+                    self.dim_props_ui(ui, &first);
+                    ui.label("Couleur");
+                    if let Some(c) = self.color_row(ui, *color, &PALETTE, false, "dc") {
+                        self.apply("color", |i| if let Kind::Arrow { color, .. } = &mut i.kind { *color = c });
+                    }
+                }
+                Kind::Cad { .. } => {
+                    if sel.len() == 1 {
+                        self.cad_props_ui(ui, &first);
                     }
                 }
                 Kind::Arrow { color, width, start, end, dashed, route, la, lb, .. } => {
@@ -891,7 +1346,8 @@ impl App {
                         ui.label("Changer de pictogramme");
                         ui.horizontal_wrapped(|ui| {
                             for (g, tip) in ICONS.iter().take(30) {
-                                if ui.add_sized([26.0, 26.0], Button::new(RichText::new(*g).size(15.0))).on_hover_text(*tip).clicked() {
+                                let t = crate::layout::target(ui.ctx(), 26.0);
+                                if ui.add_sized([t, t], Button::new(RichText::new(*g).size(15.0))).on_hover_text(*tip).clicked() {
                                     let gs = g.to_string();
                                     self.apply("glyph", |i| if let Kind::Icon { glyph, .. } = &mut i.kind { *glyph = gs.clone() });
                                 }
@@ -1165,20 +1621,23 @@ impl App {
     // ------------------------------------------------------------ superpositions
 
     fn zoom_widget(&mut self, ctx: &Context) {
-        let pos = self.canvas.left_bottom() + vec2(12.0, -12.0);
-        egui::Area::new(egui::Id::new("zoom_area")).fixed_pos(pos).pivot(Align2::LEFT_BOTTOM).order(egui::Order::Foreground).show(ctx, |ui| {
+        // téléphone : en haut à droite, pour ne pas passer sous le volet des propriétés
+        let phone = self.form == crate::layout::FormFactor::Phone;
+        let (pos, pivot) = if phone { (self.canvas.right_top() + vec2(-8.0, 8.0), Align2::RIGHT_TOP) } else { (self.canvas.left_bottom() + vec2(12.0, -12.0), Align2::LEFT_BOTTOM) };
+        let t = crate::layout::target(ctx, 0.0);
+        egui::Area::new(egui::Id::new("zoom_area")).fixed_pos(pos).pivot(pivot).order(egui::Order::Foreground).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).corner_radius(CornerRadius::same(8)).inner_margin(4.0).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.button("−").on_hover_text("Zoom arrière").clicked() {
+                    if ui.add(Button::new("−").min_size(vec2(t, t))).on_hover_text("Zoom arrière").clicked() {
                         self.actions.push(Action::ZoomOut);
                     }
-                    if ui.add(Button::new(format!("{:.0} %", self.zoom * 100.0)).min_size(vec2(58.0, 0.0))).on_hover_text("Revenir à 100 %").clicked() {
+                    if ui.add(Button::new(format!("{:.0} %", self.zoom * 100.0)).min_size(vec2(58.0, t))).on_hover_text("Revenir à 100 %").clicked() {
                         self.actions.push(Action::Zoom100);
                     }
-                    if ui.button("+").on_hover_text("Zoom avant").clicked() {
+                    if ui.add(Button::new("+").min_size(vec2(t, t))).on_hover_text("Zoom avant").clicked() {
                         self.actions.push(Action::ZoomIn);
                     }
-                    if ui.button("⛶").on_hover_text("Tout afficher (Ctrl+1)").clicked() {
+                    if ui.add(Button::new("⛶").min_size(vec2(t, t))).on_hover_text("Tout afficher (Ctrl+1)").clicked() {
                         self.actions.push(Action::ZoomFit);
                     }
                 });
@@ -1187,10 +1646,18 @@ impl App {
     }
 
     fn minimap(&mut self, ctx: &Context) {
-        if self.items.is_empty() {
+        // Pas de mini-carte quand l'ardoise est étroite (téléphone, fenêtre réduite) :
+        // elle masquerait le zoom et le contenu.
+        if self.items.is_empty() || self.form == crate::layout::FormFactor::Phone || self.canvas.width() < 640.0 || self.canvas.height() < 420.0 {
             return;
         }
-        let size = vec2(210.0, 140.0);
+        // tablette : les propriétés flottantes occupent déjà le bord droit
+        if !self.form.docked_panels() && self.rec_layout.is_none() && self.panels_visible().2 && !self.props_collapsed {
+            return;
+        }
+        // mini-carte proportionnée à l'ardoise (au plus 210 × 140)
+        let k = (self.canvas.width() / 1000.0).clamp(0.7, 1.0);
+        let size = vec2(210.0, 140.0) * k;
         let pos = self.canvas.right_bottom() + vec2(-12.0, -12.0);
         let view = self.view_world();
         let bounds = match self.minimap_frozen {
@@ -1254,7 +1721,13 @@ impl App {
         }
         let pos = self.canvas.center_bottom() + vec2(0.0, -24.0);
         egui::Area::new(egui::Id::new("toasts")).fixed_pos(pos).pivot(Align2::CENTER_BOTTOM).order(egui::Order::Tooltip).interactable(false).show(ctx, |ui| {
+            // largeur fixée d'après le texte : sinon la zone, ancrée au centre, se réduit
+            // à un mot par ligne
+            let maxw = (self.canvas.width() - 60.0).clamp(160.0, 560.0);
             for (msg, _) in &self.toasts {
+                let w = ui.painter().layout_no_wrap(msg.clone(), egui::FontId::proportional(14.0), Color32::WHITE).size().x;
+                ui.set_min_width(w.min(maxw));
+                ui.set_max_width(maxw);
                 egui::Frame::new()
                     .fill(Color32::from_rgba_unmultiplied(35, 37, 42, 235))
                     .corner_radius(CornerRadius::same(8))
@@ -1268,6 +1741,7 @@ impl App {
     }
 
     fn windows(&mut self, ctx: &Context) {
+        self.ppt_import_ui(ctx);
         // impression / export
         if let Some(mut d) = self.output_dialog.take() {
             let mut keep = true;
@@ -1336,7 +1810,7 @@ impl App {
 
         // aide
         let mut open = self.show_help;
-        egui::Window::new("Raccourcis et astuces").open(&mut open).collapsible(false).default_width(520.0).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+        egui::Window::new("Raccourcis et astuces").open(&mut open).collapsible(false).default_width(520.0f32.min(ctx.content_rect().width() - 24.0)).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
                 let sections: &[(&str, &[(&str, &str)])] = &[
                     ("Navigation", &[
@@ -1345,6 +1819,9 @@ impl App {
                         ("Espace + glisser", "Se déplacer"),
                         ("Ctrl+1  /  Ctrl+0", "Tout afficher / zoom 100 %"),
                         ("Mini-carte", "Cliquez ou glissez pour naviguer"),
+                        ("F11", "Plein écran (sur l'écran de la fenêtre)"),
+                        ("F3  /  F4", "Afficher / masquer la barre d'outils / les propriétés"),
+                        ("Deux doigts", "Pincer pour zoomer, glisser pour se déplacer ; appui long = menu"),
                     ]),
                     ("Ajouter", &[
                         ("Ctrl+V", "Coller image, texte, lien, fichiers copiés depuis l'explorateur"),
@@ -1361,6 +1838,7 @@ impl App {
                     ("Modifier", &[
                         ("Glisser", "Déplacer (Maj : selon un axe, Alt : dupliquer)"),
                         ("Poignées", "Redimensionner (Maj : garder / libérer les proportions)"),
+                        ("Poignée ↻", "Tourner (Maj : crans de 15°) ; au doigt, deux doigts sur la sélection ; texte : Propriétés › Rotation du texte"),
                         ("Double-clic / Entrée", "Modifier le texte ; ouvrir un fichier ou un lien"),
                         ("Échap  /  Ctrl+Entrée", "Terminer la saisie"),
                         ("Flèches (Maj)", "Déplacer finement (×10)"),
@@ -1410,6 +1888,25 @@ impl App {
     fn keyboard(&mut self, ctx: &Context) {
         if ctx.input(|i| i.key_pressed(Key::F1)) {
             self.show_help = !self.show_help;
+        }
+        // affichage : plein écran, barre d'outils, propriétés
+        let (f11, f3, f4) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::NONE, Key::F11),
+                i.consume_key(Modifiers::NONE, Key::F3),
+                i.consume_key(Modifiers::NONE, Key::F4),
+            )
+        });
+        if f11 {
+            self.toggle_fullscreen();
+        }
+        if f3 {
+            self.show_toolbar = !self.show_toolbar;
+            self.save_settings();
+        }
+        if f4 {
+            self.show_props = !self.show_props;
+            self.save_settings();
         }
         // onglets et calques : actifs même pendant la saisie d'un texte
         let mut tab_acts = Vec::new();
@@ -1557,7 +2054,7 @@ impl App {
         });
         self.actions.extend(acts);
 
-        let tool_keys: [(Key, Tool); 14] = [
+        let tool_keys: [(Key, Tool); 17] = [
             (Key::C, Tool::Connector),
             (Key::V, Tool::Select),
             (Key::H, Tool::Hand),
@@ -1568,8 +2065,11 @@ impl App {
             (Key::D, Tool::Shape(ShapeKind::Diamond)),
             (Key::A, Tool::Arrow),
             (Key::L, Tool::Line),
+            (Key::Q, Tool::Measure),
+            (Key::J, Tool::Trim),
             (Key::P, Tool::Pen),
             (Key::M, Tool::Marker),
+            (Key::E, Tool::Eraser),
             (Key::K, Tool::Laser),
             (Key::S, Tool::Select),
         ];
@@ -1764,6 +2264,19 @@ fn paint_tool_icon(p: &egui::Painter, r: egui::Rect, tool: Tool, col: Color32) {
         Tool::Line => {
             p.line_segment([r.left_bottom() + vec2(3.0, -3.0), r.right_top() + vec2(-3.0, 3.0)], st);
         }
+        Tool::Trim => {
+            // ciseaux sur une ligne
+            p.line_segment([r.left_bottom() + vec2(1.0, -4.0), r.right_bottom() + vec2(-1.0, -4.0)], Stroke::new(1.2, col.gamma_multiply(0.6)));
+            p.text(c - vec2(0.0, 2.0), Align2::CENTER_CENTER, "✂", FontId::proportional(17.0), col);
+        }
+        Tool::Measure => {
+            // cote : trait à deux flèches + traits de rappel
+            let (a, b) = (pos2(r.left() + 2.0, c.y + 3.0), pos2(r.right() - 2.0, c.y + 3.0));
+            crate::canvas::paint_arrow(p, a, b, col, 1.5, Head::Arrow, Head::Arrow, false, 0.45);
+            p.line_segment([a - vec2(0.0, 6.0), a + vec2(0.0, 5.0)], Stroke::new(1.3, col));
+            p.line_segment([b - vec2(0.0, 6.0), b + vec2(0.0, 5.0)], Stroke::new(1.3, col));
+            p.text(pos2(c.x, c.y - 4.0), Align2::CENTER_CENTER, "12", FontId::proportional(9.5), col);
+        }
         Tool::Pen => {
             p.text(c, Align2::CENTER_CENTER, "✏", FontId::proportional(18.0), col);
         }
@@ -1774,6 +2287,18 @@ fn paint_tool_icon(p: &egui::Painter, r: egui::Rect, tool: Tool, col: Color32) {
             p.line_segment([a, d], Stroke::new(2.5, red.gamma_multiply(0.35)));
             crate::laser::dot(p, d, red, 0.55);
         }
+        Tool::Eraser => {
+            // gomme inclinée : corps + bout rose
+            let d = vec2(0.7071, -0.7071);
+            let n = vec2(0.7071, 0.7071);
+            let quad = |from: f32, to: f32| {
+                let (a, b) = (c + d * from, c + d * to);
+                vec![a - n * 4.5, b - n * 4.5, b + n * 4.5, a + n * 4.5]
+            };
+            p.add(egui::Shape::convex_polygon(quad(-9.0, -2.0), Color32::from_rgb(240, 128, 150), Stroke::new(1.2, col)));
+            p.add(egui::Shape::convex_polygon(quad(-2.0, 9.0), Color32::TRANSPARENT, Stroke::new(1.2, col)));
+            p.line_segment([r.left_bottom() + vec2(2.0, -1.0), r.left_bottom() + vec2(9.0, -1.0)], Stroke::new(1.2, col));
+        }
         Tool::Marker => {
             let a = r.left_bottom() + vec2(4.0, -4.0);
             let b = r.right_top() + vec2(-4.0, 4.0);
@@ -1781,4 +2306,37 @@ fn paint_tool_icon(p: &egui::Painter, r: egui::Rect, tool: Tool, col: Color32) {
             p.line_segment([a + vec2(2.0, 2.0), b + vec2(2.0, 2.0)], Stroke::new(1.2, col));
         }
     }
+}
+
+/// Petite icône de la forme d'une note (sélecteur du panneau Propriétés).
+fn paint_note_shape_icon(p: &egui::Painter, r: egui::Rect, shape: NoteShape, col: Color32) {
+    let st = Stroke::new(1.3, col);
+    let sq = egui::Rect::from_center_size(r.center(), egui::Vec2::splat(r.height().min(r.width())));
+    match shape {
+        NoteShape::Square => {
+            p.rect_stroke(sq, 1.0, st, StrokeKind::Inside);
+            let c = sq.width() * 0.3;
+            p.line_segment([sq.right_bottom() - vec2(c, 0.0), sq.right_bottom() - vec2(0.0, c)], st);
+        }
+        NoteShape::Rounded => {
+            p.rect_stroke(sq, sq.width() * 0.25, st, StrokeKind::Inside);
+        }
+        NoteShape::Circle => {
+            p.circle_stroke(sq.center(), sq.width() / 2.0 - 0.7, st);
+        }
+        NoteShape::Bubble => {
+            let b = egui::Rect::from_min_max(sq.min, pos2(sq.max.x, sq.max.y - sq.height() * 0.25));
+            p.rect_stroke(b, 2.0, st, StrokeKind::Inside);
+            p.line_segment([pos2(b.left() + b.width() * 0.2, b.bottom()), pos2(b.left() + b.width() * 0.1, sq.bottom())], st);
+            p.line_segment([pos2(b.left() + b.width() * 0.1, sq.bottom()), pos2(b.left() + b.width() * 0.42, b.bottom())], st);
+        }
+        NoteShape::Pinned => {
+            p.rect_stroke(sq, 0.0, st, StrokeKind::Inside);
+            p.circle_filled(pos2(sq.center().x, sq.top() + 1.5), 2.6, Color32::from_rgb(211, 47, 47));
+        }
+    }
+}
+
+fn items_rotated(app: &App, sel: &[u64]) -> bool {
+    app.items.iter().any(|i| sel.contains(&i.id) && i.rotation != 0.0)
 }

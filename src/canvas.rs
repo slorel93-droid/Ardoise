@@ -609,7 +609,9 @@ impl App {
 
         if self.render.is_none() {
             self.handle_view_input(ui, &resp);
-            if self.tool == Tool::Laser {
+            if self.edit_cmd.is_some() {
+                self.edit_cmd_input(ui, &resp);
+            } else if self.tool == Tool::Laser {
                 self.laser_input(ui, &resp);
             } else {
                 self.handle_tool_input(ui, &resp);
@@ -643,7 +645,9 @@ impl App {
         }
         self.text_editor(ui);
         self.cell_editor(ui);
-        self.context_menu(ui, &resp);
+        if self.edit_cmd.is_none() {
+            self.context_menu(ui, &resp);
+        }
         self.paint_overlays(ui, &painter);
         if self.tool == Tool::Laser && !self.export_hide_ui {
             self.paint_laser(ui, &painter);
@@ -748,6 +752,8 @@ impl App {
                         }
                     } else if self.tool == Tool::Text {
                         cursor = Some(CursorIcon::Text);
+                    } else if self.tool == Tool::Trim {
+                        cursor = Some(CursorIcon::Crosshair);
                     } else if matches!(self.tool, Tool::Measure | Tool::Line | Tool::Arrow) {
                         self.cad_hint = if ui.input(|i| i.modifiers.command) { None } else { self.cad_snap(w, 0) };
                         cursor = Some(CursorIcon::Crosshair);
@@ -776,7 +782,7 @@ impl App {
                 match tool {
                     Tool::Select => self.begin_select_drag(origin, w, mods),
                     Tool::Hand => self.drag = Drag::Pan,
-                    Tool::Laser => {}
+                    Tool::Laser | Tool::Trim => {}
                     Tool::Text => {
                         let id = self.add_text_at(w, false);
                         if let Some(it) = self.item_mut(id) {
@@ -826,12 +832,13 @@ impl App {
                             Tool::Line => Route::Straight,
                             _ => self.style.route,
                         };
-                        let target = self.snap_target(w, 0);
+                        // un point du dessin (extrémité, milieu, centre) passe avant l'accroche à un élément
+                        let cad_pt = if mods.command { None } else { self.cad_snap(w, 0) };
+                        let target = if cad_pt.is_some() { None } else { self.snap_target(w, 0) };
                         let la = target.map(|(id, anchor)| Link { id, anchor });
                         let a0 = match target {
                             Some((tid, Some(an))) => item_anchor(self.item(tid).unwrap(), an),
-                            _ if !mods.command => self.cad_snap(w, 0).unwrap_or(w),
-                            _ => w,
+                            _ => cad_pt.unwrap_or(w),
                         };
                         let id = self.push_item(
                             Rect::from_two_pos(a0, w),
@@ -927,6 +934,7 @@ impl App {
                             self.push_item(Rect::from_two_pos(w, w), Kind::Pen { points: vec![w], color, width });
                         }
                         Tool::Arrow | Tool::Line | Tool::Connector => self.toast("Cliquez-glissez d'un élément à un autre pour les relier"),
+                        Tool::Trim => self.trim_at(w),
                         Tool::Measure => self.toast("Glissez d'un point à l'autre pour coter (les extrémités s'accrochent au dessin)"),
                         Tool::Hand => {}
                     }
@@ -1212,8 +1220,8 @@ impl App {
             Drag::ArrowEnd { id, end_b } => {
                 let (eb, aid) = (*end_b, *id);
                 let is_dim = matches!(self.item(aid).map(|i| &i.kind), Some(Kind::Arrow { dim: Some(_), .. }));
-                let target = if mods.command || is_dim { None } else { self.snap_target(w, aid) };
-                self.cad_hint = if target.is_none() && !mods.command { self.cad_snap(w, aid) } else { None };
+                self.cad_hint = if mods.command { None } else { self.cad_snap(w, aid) };
+                let target = if mods.command || is_dim || self.cad_hint.is_some() { None } else { self.snap_target(w, aid) };
                 let w = self.cad_hint.unwrap_or(w);
                 self.snap_hint = target;
                 let tpos = target.and_then(|(tid, an)| an.map(|an| item_anchor(self.item(tid).unwrap(), an)));
@@ -1257,8 +1265,8 @@ impl App {
                 if matches!(self.item(*id).map(|i| &i.kind), Some(Kind::Arrow { .. })) {
                     let aid = *id;
                     let is_dim = matches!(self.item(aid).map(|i| &i.kind), Some(Kind::Arrow { dim: Some(_), .. }));
-                    let target = if mods.command || is_dim { None } else { self.snap_target(w, aid) };
-                    self.cad_hint = if target.is_none() && !mods.command { self.cad_snap(w, aid) } else { None };
+                    self.cad_hint = if mods.command { None } else { self.cad_snap(w, aid) };
+                    let target = if mods.command || is_dim || self.cad_hint.is_some() { None } else { self.snap_target(w, aid) };
                     let w = self.cad_hint.unwrap_or(w);
                     let target = target.filter(|(tid, _)| match self.item(aid).map(|i| &i.kind) {
                         Some(Kind::Arrow { la, .. }) => la.map(|l| l.id != *tid).unwrap_or(true),
@@ -1516,7 +1524,7 @@ impl App {
                             ui.separator();
                         }
                         Kind::Cad { .. } => {
-                            act(ui, "✂ Décomposer en éléments", "", Action::ExplodeCad(it.id), &mut actions);
+                            act(ui, "✏ Modifier le dessin (décomposer)", "", Action::ExplodeCad(it.id), &mut actions);
                             act(ui, "📐 Exporter en DWG / DXF…", "", Action::ExportCad, &mut actions);
                             ui.separator();
                         }
@@ -1566,6 +1574,14 @@ impl App {
                 act(ui, "Dupliquer", "Ctrl+D", Action::Duplicate, &mut actions);
                 act(ui, "Supprimer", "Suppr", Action::Delete, &mut actions);
                 ui.separator();
+                ui.menu_button("📐 Modifier (CAO)", |ui| {
+                    ui.set_min_width(230.0);
+                    use crate::cad_edit::EditOp;
+                    act(ui, "↔ Déplacer (point de base)", "", Action::EditCmd(EditOp::Move), &mut actions);
+                    act(ui, "📋 Copier (point de base)", "", Action::EditCmd(EditOp::Copy), &mut actions);
+                    act(ui, "⟳ Rotation (point de base)", "", Action::EditCmd(EditOp::Rotate), &mut actions);
+                    act(ui, "🔍 Échelle (point de base)", "", Action::EditCmd(EditOp::Scale), &mut actions);
+                });
                 ui.menu_button("Calques", |ui| {
                     ui.set_min_width(230.0);
                     act(ui, "⏫ Premier plan", "PgPréc", Action::BringFront, &mut actions);
@@ -2351,6 +2367,7 @@ impl App {
         let ctx = ui.ctx();
         if !self.export_hide_ui {
             self.paint_cad_hint(painter);
+            self.paint_edit_cmd(painter);
         }
         self.paint_trash(ctx);
         self.paint_eraser_cursor(ctx);

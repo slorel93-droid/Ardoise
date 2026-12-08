@@ -15,7 +15,10 @@
 - **Insérer** : menu Insérer → « Dessin DWG / DXF… », bouton « + », glisser-déposer un .dwg / .dxf, ou « Ouvrir avec » Ardoise. DWG R12 à 2018+ et DXF (ASCII ou binaire), sans AutoCAD ni logiciel à installer. Sur tablette : copiez les fichiers dans Documents/Ardoise, ils apparaissent dans « + » → « Dessin DWG / DXF ».
 - **Le dessin est vectoriel** : zoom sans perte, couleurs d'origine (ou tout en noir), épaisseur des traits, **calques** à afficher ou masquer dans le panneau Propriétés. On peut écrire, dessiner, ajouter des notes et des formes par-dessus.
 - **Cote (Q)** : glissez d'un point à l'autre, la longueur réelle s'affiche à l'échelle du dessin (unité lue dans le fichier, modifiable). Les extrémités s'accrochent aux extrémités, milieux, centres et quadrants (carré vert) ; la ligne (L) et la flèche (A) aussi. Maj = horizontal / vertical / 45°, Ctrl = sans accroche. L'outil reste actif pour enchaîner les cotes.
-- **Décomposer en éléments** (Propriétés ou clic droit) : les calques visibles deviennent des lignes, traits, cercles et textes de l'ardoise, modifiables un par un (groupés, nommés d'après leur calque). Ctrl+Z pour revenir.
+- **Dessiner dans le dessin** : la ligne, la flèche et la cote s'accrochent aux points du DWG, jamais au bord de son cadre.
+- **Modifier le dessin** (Propriétés ou clic droit, « décomposer ») : les calques visibles deviennent des lignes, traits, cercles et textes de l'ardoise, modifiables un par un (groupés, nommés d'après leur calque). Ctrl+Z pour revenir.
+- **Modifier (CAO)** sur la sélection (Propriétés ou clic droit) : **Déplacer**, **Copier**, **Rotation**, **Échelle** avec un point de base qui s'accroche aux points du dessin, comme dans AutoCAD ; angle ou facteur aussi à taper. Échap ou clic droit annule.
+- **Ajuster / couper (J)** : cliquez la partie d'une ligne à enlever, elle est coupée aux intersections avec les autres lignes et cercles (comme AJUSTER / TRIM).
 - **Exporter en DWG / DXF** (menu Fichier ou Propriétés) : on repart du fichier d'origine, intact, et les annotations de l'ardoise y sont ajoutées dans les coordonnées du dessin (calque ARDOISE, cotes sur ARDOISE_COTES). Images, fichiers et tableaux ne sont pas exportés.
 
 ## Nouveautés v2

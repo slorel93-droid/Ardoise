@@ -479,7 +479,8 @@ impl Item {
 
     /// Peut recevoir une extrémité de connecteur.
     pub fn linkable(&self) -> bool {
-        !matches!(self.kind, Kind::Arrow { .. } | Kind::Pen { .. })
+        // un dessin DWG n'accroche pas les flèches : on dessine DEDANS (accrochage à ses points)
+        !matches!(self.kind, Kind::Arrow { .. } | Kind::Pen { .. } | Kind::Cad { .. })
     }
 
     /// Mise à l'échelle affine de `from` vers `to` (redimensionnement d'une sélection multiple).

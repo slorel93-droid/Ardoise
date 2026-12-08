@@ -106,6 +106,11 @@ impl App {
     /// Point d'accrochage le plus proche de `w` (monde) : points des dessins CAO
     /// visibles, extrémités des lignes et des cotes. `exclude` = élément en cours de tracé.
     pub fn cad_snap(&self, w: Pos2, exclude: u64) -> Option<Pos2> {
+        self.cad_snap_ex(w, &[exclude])
+    }
+
+    /// Comme `cad_snap`, en ignorant plusieurs éléments (ceux qu'on déplace).
+    pub fn cad_snap_ex(&self, w: Pos2, exclude: &[u64]) -> Option<Pos2> {
         let tol_px = if crate::layout::is_touch(&self.ctx) { 18.0 } else { 10.0 };
         let tol = tol_px / self.zoom;
         let mut best: Option<(f32, Pos2)> = None;
@@ -116,7 +121,7 @@ impl App {
             }
         };
         for it in &self.items {
-            if it.hidden || it.id == exclude || !it.aabb().expand(tol).contains(w) {
+            if it.hidden || exclude.contains(&it.id) || !it.aabb().expand(tol).contains(w) {
                 continue;
             }
             match &it.kind {
@@ -137,6 +142,25 @@ impl App {
                 Kind::Pen { points, .. } if points.len() > 1 => {
                     consider(points[0]);
                     consider(*points.last().unwrap());
+                    // polylignes (dessin décomposé) : sommets et milieux des segments droits
+                    if points.len() <= 400 {
+                        for s in points.windows(2) {
+                            consider(s[1]);
+                            consider(s[0].lerp(s[1], 0.5));
+                        }
+                    }
+                }
+                Kind::Shape { shape, .. } => {
+                    let r = it.rect;
+                    consider(it.to_world(r.center()));
+                    for p in [r.center_top(), r.center_bottom(), r.left_center(), r.right_center()] {
+                        consider(it.to_world(p));
+                    }
+                    if !matches!(shape, ShapeKind::Ellipse) {
+                        for p in it.corners() {
+                            consider(p);
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -593,7 +617,7 @@ impl App {
         if ui.button("📏 Coter sur le dessin").on_hover_text("Outil Cote (Q) : glissez d'un point à l'autre, les extrémités s'accrochent aux points du dessin").clicked() {
             self.tool = Tool::Measure;
         }
-        if ui.button("✂ Décomposer en éléments").on_hover_text("Transforme les calques visibles en lignes, traits, cercles et textes de l'ardoise, modifiables un par un (groupés). Ctrl+Z pour revenir.").clicked() {
+        if ui.button("✏ Modifier le dessin (décomposer)").on_hover_text("Transforme les calques visibles en lignes, traits, cercles et textes de l'ardoise : on peut alors les sélectionner un par un, déplacer, tourner, mettre à l'échelle, couper (Ajuster) ou supprimer. Ctrl+Z pour revenir.").clicked() {
             self.actions.push(Action::ExplodeCad(id));
         }
         if ui.button("💾 Exporter en DWG / DXF…").clicked() {

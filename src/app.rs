@@ -31,6 +31,8 @@ pub enum Tool {
     Eraser,
     /// Cote : mesure une longueur (accrochage aux points des dessins DWG).
     Measure,
+    /// Ajuster : enlève le morceau de trait entre deux intersections (trim).
+    Trim,
 }
 
 impl Tool {
@@ -216,6 +218,7 @@ pub enum Action {
     InsertCadIndex(usize),
     ExportCad,
     ExplodeCad(u64),
+    EditCmd(crate::cad_edit::EditOp),
 }
 
 /// Élément de bibliothèque glissé vers le canevas.
@@ -366,6 +369,10 @@ pub struct App {
     pub cad_frame: Option<CadFrame>,
     /// Point d'accrochage CAO sous le pointeur (monde), affiché par un petit carré.
     pub cad_hint: Option<Pos2>,
+    /// Commande Déplacer / Copier / Rotation / Échelle en cours (cad_edit.rs).
+    pub edit_cmd: Option<crate::cad_edit::EditCmd>,
+    /// Dernier point visé pendant une commande (monde).
+    pub edit_pointer: Option<Pos2>,
     pub ctx: Context,
     pub editing_cell: Option<(u64, usize, usize)>,
     pub cell_select_all: bool,
@@ -480,6 +487,8 @@ impl App {
             minimap_frozen: None,
             cad_frame: None,
             cad_hint: None,
+            edit_cmd: None,
+            edit_pointer: None,
             ctx: cc.egui_ctx.clone(),
             editing_cell: None,
             cell_select_all: false,
@@ -1969,6 +1978,7 @@ impl App {
                 }
             }
             Action::ExplodeCad(id) => self.explode_cad(id),
+            Action::EditCmd(op) => self.start_edit_cmd(op),
             Action::InsertFile => {
                 let files = platform::pick_files("Insérer des fichiers", false);
                 let c = self.view_world().center();

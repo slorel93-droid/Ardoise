@@ -31,7 +31,7 @@ impl App {
             1 => {
                 let mut r: Option<Rect> = None;
                 for it in self.items.iter().filter(|i| self.selection.contains(&i.id)) {
-                    r = Some(r.map_or(it.rect, |r| r.union(it.rect)));
+                    r = Some(r.map_or(it.aabb(), |r| r.union(it.aabb())));
                 }
                 r.map(|r| r.expand(r.size().max_elem() * 0.03 + 4.0 / self.zoom))
             }

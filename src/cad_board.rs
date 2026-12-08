@@ -70,7 +70,7 @@ impl App {
         let hidden_layers = d.layers.iter().filter(|l| l.off).map(|l| l.name.clone()).collect();
         let id = self.push_item(
             rect,
-            Kind::Cad { asset, key, name, size: [d.size.x, d.size.y], unit: d.units.clone(), hidden_layers, mono: false, line_px: 1.0 },
+            Kind::Cad { asset, key, name, size: [d.size.x, d.size.y], unit: d.units.clone(), hidden_layers, mono: false, line_px: 1.0, edited: vec![] },
         );
         if d.truncated {
             self.toast("Dessin très chargé : seule une partie est affichée.");
@@ -212,7 +212,7 @@ impl App {
 
     /// Dessine un élément `Kind::Cad` (sans sa rotation, appliquée ensuite par le canevas).
     pub fn paint_cad(&self, painter: &Painter, it: &Item) {
-        let Kind::Cad { hidden_layers, mono, line_px, .. } = &it.kind else { return };
+        let Kind::Cad { hidden_layers, mono, line_px, edited, .. } = &it.kind else { return };
         let sr = self.rect_to_screen(it.rect);
         let Some(d) = self.cad_drawing(it) else {
             let txt = match &it.kind {
@@ -234,7 +234,7 @@ impl App {
         }
         let vis = layer_visibility(&d, hidden_layers);
         let origin = sr.min;
-        let opts = cad::PaintOpts { visible: &vis, mono: *mono, ink: self.ink(INK), dark: self.dark, line_px: *line_px, px_per_unit: k, view };
+        let opts = cad::PaintOpts { visible: &vis, mono: *mono, ink: self.ink(INK), dark: self.dark, line_px: *line_px, px_per_unit: k, view, skip: edited };
         cad::paint(painter, &d, |p| origin + p.to_vec2() * k, &opts);
     }
 
@@ -285,56 +285,72 @@ impl App {
 
     // ------------------------------------------------------------ décomposer
 
-    /// Remplace un dessin par des éléments de l'ardoise (lignes, traits, cercles, textes),
-    /// regroupés, un nom de calque par élément.
-    pub fn explode_cad(&mut self, id: u64) {
+    /// Rend modifiables les entités du dessin `id` : elles deviennent des lignes, traits,
+    /// cercles et textes de l'ardoise (un nom de calque par élément). Avec `zone` (monde),
+    /// seulement celles qui touchent la zone ; le reste du dessin reste tel quel.
+    pub fn explode_cad(&mut self, id: u64, zone: Option<Rect>) {
         let Some(it) = self.item(id).cloned() else { return };
-        let Kind::Cad { hidden_layers, mono, line_px, unit, .. } = &it.kind else { return };
+        let Kind::Cad { hidden_layers, mono, line_px, unit, edited, .. } = &it.kind else { return };
         let Some(d) = self.cad_drawing(&it) else {
             self.toast("Le dessin n'est pas encore chargé.");
             return;
         };
         let vis = layer_visibility(&d, hidden_layers);
-        let count = d.prims.iter().filter(|p| vis[p.layer as usize]).count();
-        if count > MAX_EXPLODE {
-            self.toast(format!("Trop d'éléments ({count}) : masquez des calques avant de décomposer (max {MAX_EXPLODE})."));
+        let s = it.rect.width() / d.size.x.max(1e-9);
+        let to_w = |p: Pos2| it.to_world(it.rect.min + p.to_vec2() * s);
+        // zone ramenée dans le repère du dessin
+        let local_zone = zone.map(|z| {
+            let c = [z.left_top(), z.right_top(), z.right_bottom(), z.left_bottom()].map(|p| ((it.to_local(p) - it.rect.min) / s).to_pos2());
+            let mut r = Rect::from_min_max(c[0], c[0]);
+            for q in &c[1..] {
+                r.extend_with(*q);
+            }
+            r
+        });
+        let picked: Vec<usize> = (0..d.prims.len())
+            .filter(|i| {
+                let p = &d.prims[*i];
+                vis[p.layer as usize] && edited.binary_search(&(*i as u32)).is_err() && local_zone.is_none_or(|z| z.intersects(p.bbox))
+            })
+            .collect();
+        if picked.is_empty() {
+            self.toast("Aucun élément du dessin dans cette zone.");
+            return;
+        }
+        if picked.len() > MAX_EXPLODE {
+            if zone.is_none() {
+                // gros plan : on passe à la modification par zone
+                self.cad_zone = Some(id);
+                self.toast(format!("Plan très chargé ({} éléments) : encadrez la partie à modifier.", picked.len()));
+            } else {
+                self.toast(format!("Zone trop chargée ({} éléments, max {MAX_EXPLODE}) : encadrez une partie plus petite.", picked.len()));
+            }
             return;
         }
         self.checkpoint();
-        let s = it.rect.width() / d.size.x.max(1e-9);
-        let to_w = |p: Pos2| it.to_world(it.rect.min + p.to_vec2() * s);
         let width = *line_px / self.zoom;
-        let group = self.new_id();
-        let mut new_ids = Vec::new();
-        for p in &d.prims {
-            if !vis[p.layer as usize] {
-                continue;
-            }
+        let mut new_items: Vec<Item> = Vec::with_capacity(picked.len());
+        for &pi in &picked {
+            let p = &d.prims[pi];
             let color = if *mono { INK } else { p.color.map(|c| cad::readable(c, self.dark)).unwrap_or(INK) };
             let lname = d.layers[p.layer as usize].name.clone();
-            let nid = match &p.shape {
+            let (rect, kind, rot) = match &p.shape {
                 CShape::Poly { pts, closed } if pts.len() == 2 && !closed => {
                     let (a, b) = (to_w(pts[0]), to_w(pts[1]));
-                    self.push_item(
-                        Rect::from_two_pos(a, b),
-                        Kind::Arrow { a, b, color, width, start: Head::None, end: Head::None, dashed: false, route: Route::Straight, la: None, lb: None, na: None, nb: None, dim: None },
-                    )
+                    (Rect::from_two_pos(a, b), Kind::Arrow { a, b, color, width, start: Head::None, end: Head::None, dashed: false, route: Route::Straight, la: None, lb: None, na: None, nb: None, dim: None }, 0.0)
                 }
                 CShape::Poly { pts, closed } => {
                     let mut v: Vec<Pos2> = pts.iter().map(|q| to_w(*q)).collect();
                     if *closed {
                         v.push(v[0]);
                     }
-                    self.push_item(Rect::from_two_pos(v[0], v[0]), Kind::Pen { points: v, color, width })
+                    (Rect::from_two_pos(v[0], v[0]), Kind::Pen { points: v, color, width }, 0.0)
                 }
-                CShape::Circle { c, r } => {
-                    let ctr = to_w(*c);
-                    let nid = self.push_item(
-                        Rect::from_center_size(ctr, egui::Vec2::splat(r * s * 2.0)),
-                        Kind::Shape { shape: ShapeKind::Ellipse, stroke: color, fill: Color32::TRANSPARENT, width, dashed: false, text: String::new(), size: 14.0 / self.zoom, text_color: INK },
-                    );
-                    nid
-                }
+                CShape::Circle { c, r } => (
+                    Rect::from_center_size(to_w(*c), egui::Vec2::splat(r * s * 2.0)),
+                    Kind::Shape { shape: ShapeKind::Ellipse, stroke: color, fill: Color32::TRANSPARENT, width, dashed: false, text: String::new(), size: 14.0 / self.zoom, text_color: INK },
+                    0.0,
+                ),
                 CShape::Text { p: at, h, rot, text, align } => {
                     let size = h * s / 0.72;
                     let lines = text.lines().count().max(1) as f32;
@@ -356,54 +372,104 @@ impl App {
                     let (sn, cs) = a.sin_cos();
                     let tl = rotate_point(anchor, it.rect.center(), it.rotation) - vec2(dx * cs - dy * sn, dx * sn + dy * cs);
                     let center = tl + vec2((wdt / 2.0) * cs - (hgt / 2.0) * sn, (wdt / 2.0) * sn + (hgt / 2.0) * cs);
-                    let nid = self.push_item(
+                    (
                         Rect::from_center_size(center, vec2(wdt, hgt)),
                         Kind::Text { text: text.clone(), size, color, bg: Color32::TRANSPARENT, bold: false, italic: false, underline: false, strike: false, align: align.0 },
-                    );
-                    if let Some(t) = self.item_mut(nid) {
-                        t.rotation = norm_angle(a);
-                    }
-                    nid
+                        norm_angle(a),
+                    )
                 }
             };
-            if let Some(n) = self.item_mut(nid) {
-                n.group = Some(group);
-                n.name = Some(lname);
-            }
-            new_ids.push(nid);
+            let nid = self.new_id();
+            let mut n = Item { id: nid, rect, kind, locked: false, group: None, hidden: false, name: Some(lname), rotation: rot, text_angle: 0.0, text_upright: false };
+            n.refresh_bounds();
+            new_items.push(n);
         }
         // repère CAO : l'export DWG / DXF garde les coordonnées d'origine
         if it.rotation == 0.0 {
             self.cad_frame = Some(CadFrame { origin: d.origin, at: [it.rect.min.x, it.rect.min.y], scale: (1.0 / s) as f64, unit: unit.clone() });
         }
-        // les cotes qui mesuraient ce dessin gardent son échelle
-        let k = 1.0 / s;
-        let u = unit.clone();
-        for o in self.items.iter_mut() {
-            if let Kind::Arrow { dim: Some(dm), .. } = &mut o.kind {
-                if dm.cad == Some(id) {
-                    dm.cad = None;
-                    dm.scale = k;
-                    if dm.unit.is_empty() {
-                        dm.unit = u.clone();
+        let remaining = d.prims.iter().enumerate().filter(|(i, p)| vis[p.layer as usize] && edited.binary_search(&(*i as u32)).is_err()).count() - picked.len();
+        let n = new_items.len();
+        let pos = self.idx(id).unwrap();
+        if remaining == 0 && zone.is_none() {
+            // tout le dessin est décomposé : il disparaît
+            let k = 1.0 / s;
+            let u = unit.clone();
+            for o in self.items.iter_mut() {
+                if let Kind::Arrow { dim: Some(dm), .. } = &mut o.kind {
+                    if dm.cad == Some(id) {
+                        dm.cad = None;
+                        dm.scale = k;
+                        if dm.unit.is_empty() {
+                            dm.unit = u.clone();
+                        }
                     }
                 }
             }
-        }
-        if let Some(i) = self.idx(id) {
-            let pos = i;
-            let removed = self.items.remove(pos);
-            // les nouveaux éléments prennent la place du dessin dans l'empilement
-            let n = new_ids.len();
-            let tail: Vec<Item> = self.items.drain(self.items.len() - n..).collect();
-            for (j, t) in tail.into_iter().enumerate() {
-                self.items.insert(pos + j, t);
+            self.items.splice(pos..pos + 1, new_items);
+        } else {
+            // le dessin reste dessous, sans les entités devenues modifiables
+            if let Some(Kind::Cad { edited, .. }) = self.item_mut(id).map(|i| &mut i.kind) {
+                edited.extend(picked.iter().map(|i| *i as u32));
+                edited.sort_unstable();
+                edited.dedup();
             }
-            let _ = removed;
+            self.items.splice(pos + 1..pos + 1, new_items);
         }
-        self.selection = new_ids;
+        self.selection.clear();
         self.mark_dirty();
-        self.toast(format!("Dessin décomposé en {} éléments (groupés).", self.selection.len()));
+        self.toast(format!("{n} éléments modifiables : cliquez-les un par un (ou encadrez-les) pour les déplacer, tourner, couper…"));
+    }
+
+    /// Mode « modifier une zone » : glisser un cadre sur le dessin.
+    pub fn cad_zone_input(&mut self, ui: &egui::Ui, resp: &egui::Response) {
+        let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if esc || resp.clicked_by(egui::PointerButton::Secondary) {
+            self.cad_zone = None;
+            self.cad_zone_drag = None;
+            return;
+        }
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        let p = ui.input(|i| i.pointer.interact_pos());
+        if resp.drag_started_by(egui::PointerButton::Primary) {
+            let o = ui.input(|i| i.pointer.press_origin()).or(p);
+            if let Some(o) = o {
+                let w = self.to_world(o);
+                self.cad_zone_drag = Some((w, w));
+            }
+        }
+        if resp.dragged_by(egui::PointerButton::Primary) {
+            if let (Some((a, _)), Some(p)) = (self.cad_zone_drag, p) {
+                self.cad_zone_drag = Some((a, self.to_world(p)));
+            }
+        }
+        if resp.drag_stopped() {
+            if let (Some((a, b)), Some(id)) = (self.cad_zone_drag.take(), self.cad_zone) {
+                let z = Rect::from_two_pos(a, b);
+                if z.width() * self.zoom > 4.0 && z.height() * self.zoom > 4.0 {
+                    self.cad_zone = None;
+                    self.explode_cad(id, Some(z));
+                }
+            }
+        }
+    }
+
+    pub fn paint_cad_zone(&self, painter: &Painter) {
+        if self.cad_zone.is_none() {
+            return;
+        }
+        let msg = "Encadrez la partie du dessin à modifier  ·  Échap / clic droit : annuler";
+        let top = pos2(self.canvas.center().x, self.canvas.top() + 22.0);
+        let g = painter.layout_no_wrap(msg.to_string(), egui::FontId::proportional(14.0), Color32::WHITE);
+        let r = Rect::from_center_size(top, g.size() + vec2(24.0, 12.0));
+        painter.rect_filled(r, 8.0, Color32::from_rgba_unmultiplied(30, 41, 59, 230));
+        painter.galley(r.center() - g.size() / 2.0, g, Color32::WHITE);
+        if let Some((a, b)) = self.cad_zone_drag {
+            let sr = Rect::from_two_pos(self.to_screen(a), self.to_screen(b));
+            let acc = Color32::from_rgb(37, 99, 235);
+            painter.rect_filled(sr, 0.0, acc.gamma_multiply(0.08));
+            painter.rect_stroke(sr, 0.0, Stroke::new(1.5, acc), egui::StrokeKind::Inside);
+        }
     }
 
     // ------------------------------------------------------------ export
@@ -451,9 +517,17 @@ impl App {
             .cloned();
         let (mut doc, frame) = match &reference {
             Some(r) => {
-                let Kind::Cad { asset, .. } = &r.kind else { unreachable!() };
+                let Kind::Cad { asset, edited, unit, .. } = &r.kind else { unreachable!() };
                 let bytes = self.assets.get(asset).map(|a| a.bytes.clone()).ok_or("Fichier du dessin introuvable.")?;
-                let doc = cad::read_document(&bytes)?;
+                // dessin dont une partie est devenue modifiable : on ne peut plus repartir du
+                // fichier d'origine (ces entités y seraient en double) ; on réécrit tout
+                let doc = if edited.is_empty() {
+                    cad::read_document(&bytes)?
+                } else {
+                    let mut d = CadDocument::new();
+                    d.header.insertion_units = units_code(unit);
+                    d
+                };
                 let (_, d) = cad::load_now(&bytes)?;
                 let s = r.rect.width() / d.size.x.max(1e-9);
                 (doc, Frame { origin: d.origin, rect_min: r.rect.min, scale: 1.0 / s as f64, item: Some(r.clone()) })
@@ -472,7 +546,7 @@ impl App {
         let mut skipped = 0;
         let mut ex = Exporter { doc: &mut doc, frame: &frame };
         for it in &items {
-            if reference.as_ref().is_some_and(|r| r.id == it.id) {
+            if reference.as_ref().is_some_and(|r| r.id == it.id && matches!(&r.kind, Kind::Cad { edited, .. } if edited.is_empty())) {
                 continue;
             }
             let layer = it.name.clone().filter(|n| !n.trim().is_empty() && n.len() < 200).unwrap_or_else(|| LAYER_NOTES.to_string());
@@ -520,12 +594,12 @@ impl App {
                 Kind::Cad { .. } => {
                     // autre dessin : ses primitives, dans le repère de la référence
                     if let Some(d) = self.cad_drawing(it) {
-                        let Kind::Cad { hidden_layers, .. } = &it.kind else { continue };
+                        let Kind::Cad { hidden_layers, edited, .. } = &it.kind else { continue };
                         let vis = layer_visibility(&d, hidden_layers);
                         let s = it.rect.width() / d.size.x.max(1e-9);
                         let to_w = |p: Pos2| it.to_world(it.rect.min + p.to_vec2() * s);
-                        for p in &d.prims {
-                            if !vis[p.layer as usize] {
+                        for (pi, p) in d.prims.iter().enumerate() {
+                            if !vis[p.layer as usize] || edited.binary_search(&(pi as u32)).is_ok() {
                                 continue;
                             }
                             let ln = d.layers[p.layer as usize].name.clone();
@@ -616,6 +690,9 @@ impl App {
         ui.add_space(6.0);
         if ui.button("📏 Coter sur le dessin").on_hover_text("Outil Cote (Q) : glissez d'un point à l'autre, les extrémités s'accrochent aux points du dessin").clicked() {
             self.tool = Tool::Measure;
+        }
+        if ui.button("✏ Modifier une zone…").on_hover_text("Encadrez une partie du dessin : ses lignes deviennent modifiables, le reste ne bouge pas. Idéal pour les gros plans.").clicked() {
+            self.cad_zone = Some(id);
         }
         if ui.button("✏ Modifier le dessin (décomposer)").on_hover_text("Transforme les calques visibles en lignes, traits, cercles et textes de l'ardoise : on peut alors les sélectionner un par un, déplacer, tourner, mettre à l'échelle, couper (Ajuster) ou supprimer. Ctrl+Z pour revenir.").clicked() {
             self.actions.push(Action::ExplodeCad(id));

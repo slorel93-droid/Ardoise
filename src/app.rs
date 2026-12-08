@@ -218,6 +218,7 @@ pub enum Action {
     InsertCadIndex(usize),
     ExportCad,
     ExplodeCad(u64),
+    CadZone(u64),
     EditCmd(crate::cad_edit::EditOp),
 }
 
@@ -373,6 +374,9 @@ pub struct App {
     pub edit_cmd: Option<crate::cad_edit::EditCmd>,
     /// Dernier point visé pendant une commande (monde).
     pub edit_pointer: Option<Pos2>,
+    /// « Modifier une zone » d'un dessin DWG : id du dessin, cadre en cours (monde).
+    pub cad_zone: Option<u64>,
+    pub cad_zone_drag: Option<(Pos2, Pos2)>,
     pub ctx: Context,
     pub editing_cell: Option<(u64, usize, usize)>,
     pub cell_select_all: bool,
@@ -489,6 +493,8 @@ impl App {
             cad_hint: None,
             edit_cmd: None,
             edit_pointer: None,
+            cad_zone: None,
+            cad_zone_drag: None,
             ctx: cc.egui_ctx.clone(),
             editing_cell: None,
             cell_select_all: false,
@@ -659,7 +665,9 @@ impl App {
 
     pub fn checkpoint(&mut self) {
         self.undo.push(self.items.clone());
-        if self.undo.len() > 200 {
+        // ardoises très chargées (plans DWG modifiés) : moins d'étapes gardées en mémoire
+        let cap = if self.items.len() > 5000 { 30 } else { 200 };
+        while self.undo.len() > cap {
             self.undo.remove(0);
         }
         self.redo.clear();
@@ -1977,7 +1985,11 @@ impl App {
                     self.export_cad(&path, only_sel);
                 }
             }
-            Action::ExplodeCad(id) => self.explode_cad(id),
+            Action::ExplodeCad(id) => self.explode_cad(id, None),
+            Action::CadZone(id) => {
+                self.cad_zone = Some(id);
+                self.cad_zone_drag = None;
+            }
             Action::EditCmd(op) => self.start_edit_cmd(op),
             Action::InsertFile => {
                 let files = platform::pick_files("Insérer des fichiers", false);

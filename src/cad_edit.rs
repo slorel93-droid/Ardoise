@@ -342,13 +342,13 @@ impl App {
                     v.push(v[0]);
                 }
                 add_cutter(&v);
-            } else if let Kind::Cad { hidden_layers, .. } = &it.kind {
+            } else if let Kind::Cad { hidden_layers, edited, .. } = &it.kind {
                 // lignes d'un DWG non décomposé : elles coupent aussi
                 if let Some(d) = self.cad_drawing(it) {
                     let s = it.rect.width() / d.size.x.max(1e-9);
                     let to_w = |p: Pos2| it.to_world(it.rect.min + p.to_vec2() * s);
-                    for pr in &d.prims {
-                        if hidden_layers.iter().any(|h| *h == d.layers[pr.layer as usize].name) {
+                    for (pi, pr) in d.prims.iter().enumerate() {
+                        if edited.binary_search(&(pi as u32)).is_ok() || hidden_layers.iter().any(|h| *h == d.layers[pr.layer as usize].name) {
                             continue;
                         }
                         let wb = Rect::from_two_pos(to_w(pr.bbox.min), to_w(pr.bbox.max));

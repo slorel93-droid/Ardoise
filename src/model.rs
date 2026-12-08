@@ -224,6 +224,10 @@ pub enum Kind {
         mono: bool,
         /// Épaisseur des traits à l'écran (px).
         line_px: f32,
+        /// Primitives (indices triés de la conversion) devenues des éléments modifiables
+        /// de l'ardoise par « Modifier une zone » : elles ne sont plus dessinées ici.
+        #[serde(default)]
+        edited: Vec<u32>,
     },
 }
 

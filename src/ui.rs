@@ -1707,7 +1707,13 @@ impl App {
         }
         let pos = self.canvas.center_bottom() + vec2(0.0, -24.0);
         egui::Area::new(egui::Id::new("toasts")).fixed_pos(pos).pivot(Align2::CENTER_BOTTOM).order(egui::Order::Tooltip).interactable(false).show(ctx, |ui| {
+            // largeur fixée d'après le texte : sinon la zone, ancrée au centre, se réduit
+            // à un mot par ligne
+            let maxw = (self.canvas.width() - 60.0).clamp(160.0, 560.0);
             for (msg, _) in &self.toasts {
+                let w = ui.painter().layout_no_wrap(msg.clone(), egui::FontId::proportional(14.0), Color32::WHITE).size().x;
+                ui.set_min_width(w.min(maxw));
+                ui.set_max_width(maxw);
                 egui::Frame::new()
                     .fill(Color32::from_rgba_unmultiplied(35, 37, 42, 235))
                     .corner_radius(CornerRadius::same(8))

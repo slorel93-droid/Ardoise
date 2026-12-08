@@ -609,7 +609,9 @@ impl App {
 
         if self.render.is_none() {
             self.handle_view_input(ui, &resp);
-            if self.edit_cmd.is_some() {
+            if self.cad_zone.is_some() {
+                self.cad_zone_input(ui, &resp);
+            } else if self.edit_cmd.is_some() {
                 self.edit_cmd_input(ui, &resp);
             } else if self.tool == Tool::Laser {
                 self.laser_input(ui, &resp);
@@ -645,7 +647,7 @@ impl App {
         }
         self.text_editor(ui);
         self.cell_editor(ui);
-        if self.edit_cmd.is_none() {
+        if self.edit_cmd.is_none() && self.cad_zone.is_none() {
             self.context_menu(ui, &resp);
         }
         self.paint_overlays(ui, &painter);
@@ -1524,6 +1526,7 @@ impl App {
                             ui.separator();
                         }
                         Kind::Cad { .. } => {
+                            act(ui, "✏ Modifier une zone…", "", Action::CadZone(it.id), &mut actions);
                             act(ui, "✏ Modifier le dessin (décomposer)", "", Action::ExplodeCad(it.id), &mut actions);
                             act(ui, "📐 Exporter en DWG / DXF…", "", Action::ExportCad, &mut actions);
                             ui.separator();
@@ -2368,6 +2371,7 @@ impl App {
         if !self.export_hide_ui {
             self.paint_cad_hint(painter);
             self.paint_edit_cmd(painter);
+            self.paint_cad_zone(painter);
         }
         self.paint_trash(ctx);
         self.paint_eraser_cursor(ctx);

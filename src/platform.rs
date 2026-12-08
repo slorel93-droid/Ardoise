@@ -125,6 +125,65 @@ pub fn list_cad_files() -> Vec<PathBuf> {
     Vec::new()
 }
 
+/// Choisit une présentation PowerPoint.
+#[cfg(windows)]
+pub fn pick_pptx() -> Option<PathBuf> {
+    rfd::FileDialog::new().set_title("Importer depuis PowerPoint").add_filter("Présentations PowerPoint", &["pptx", "pptm", "ppsx", "potx"]).pick_file()
+}
+#[cfg(not(windows))]
+pub fn pick_pptx() -> Option<PathBuf> {
+    None
+}
+
+/// Présentations PowerPoint du dossier des ardoises (Android, menu Insérer).
+#[cfg(target_os = "android")]
+pub fn list_pptx_files() -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(boards_dir())
+        .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| crate::pptx::is_pptx_path(p)).collect())
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+#[cfg(not(target_os = "android"))]
+pub fn list_pptx_files() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+/// Formes copiées depuis Office (format « Art::GVML ClipFormat » : un zip DrawingML).
+#[cfg(windows)]
+pub fn clipboard_office_shapes() -> Option<Vec<u8>> {
+    use windows::core::w;
+    use windows::Win32::Foundation::{HANDLE, HGLOBAL};
+    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    unsafe {
+        let fmt = RegisterClipboardFormatW(w!("Art::GVML ClipFormat"));
+        if fmt == 0 || IsClipboardFormatAvailable(fmt).is_err() {
+            return None;
+        }
+        OpenClipboard(None).ok()?;
+        let out = (|| {
+            let h: HANDLE = GetClipboardData(fmt).ok()?;
+            let hg = HGLOBAL(h.0);
+            let p = GlobalLock(hg) as *const u8;
+            if p.is_null() {
+                return None;
+            }
+            let n = GlobalSize(hg);
+            let v = std::slice::from_raw_parts(p, n).to_vec();
+            let _ = GlobalUnlock(hg);
+            Some(v)
+        })();
+        let _ = CloseClipboard();
+        out
+    }
+}
+#[cfg(not(windows))]
+pub fn clipboard_office_shapes() -> Option<Vec<u8>> {
+    // Linux / Android : pas de format Office dans le presse-papiers
+    None
+}
+
 #[cfg(windows)]
 pub fn pick_board() -> Option<PathBuf> {
     rfd::FileDialog::new().set_title("Ouvrir une ardoise").add_filter("Ardoise", &["ardoise"]).pick_file()

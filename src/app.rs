@@ -214,6 +214,10 @@ pub enum Action {
     InsertCad,
     /// Android : n-ième dessin de `platform::list_cad_files`.
     InsertCadIndex(usize),
+    /// Présentation PowerPoint (.pptx).
+    InsertPptx,
+    /// Android : n-ième présentation de `platform::list_pptx_files`.
+    InsertPptxIndex(usize),
     ExportCad,
     ExplodeCad(u64),
 }
@@ -394,6 +398,8 @@ pub struct App {
     pub render: Option<crate::render::RenderJob>,
     pub render_white: bool,
     pub output_dialog: Option<OutputDialog>,
+    /// Choix des diapositives à importer d'une présentation PowerPoint.
+    pub ppt_import: Option<crate::pptx_board::PptImport>,
 
     // ---- onglets & accueil
     pub doc_uid: u64,
@@ -500,6 +506,7 @@ impl App {
             render: None,
             render_white: false,
             output_dialog: None,
+            ppt_import: None,
             doc_uid: 0,
             tabs: vec![Doc::default()],
             active: 0,
@@ -933,6 +940,11 @@ impl App {
         for b in &boards {
             self.open_in_tab(b);
         }
+        // présentations PowerPoint : choix des diapositives
+        let (decks, paths): (Vec<PathBuf>, Vec<PathBuf>) = paths.into_iter().partition(|p| crate::pptx::is_pptx_path(p));
+        if let Some(d) = decks.first() {
+            self.open_pptx_file(d, at);
+        }
         if paths.is_empty() {
             return;
         }
@@ -1183,10 +1195,19 @@ impl App {
         if self.clipboard.is_none() {
             self.clipboard = crate::clipboard::Clipboard::new().ok();
         }
-        let Some(cb) = self.clipboard.as_mut() else {
+        if self.clipboard.is_none() {
             self.toast("Presse-papiers indisponible");
             return;
-        };
+        }
+        // Formes copiées depuis PowerPoint (Windows) : éléments modifiables plutôt qu'une image
+        if !text_only {
+            if let Some(bytes) = platform::clipboard_office_shapes() {
+                if self.paste_office_shapes(&bytes, at) {
+                    return;
+                }
+            }
+        }
+        let Some(cb) = self.clipboard.as_mut() else { return };
         // Cellules Excel (texte tabulé) : priorité au tableau modifiable plutôt qu'à l'image
         if let Ok(t) = cb.get_text() {
             let cursor = self.table_cursor.filter(|(tid, _, _)| self.selection == [*tid]).map(|(tid, _, _)| tid);
@@ -1948,6 +1969,18 @@ impl App {
                 let files = platform::pick_cad();
                 let c = self.view_world().center();
                 self.add_paths(files, c);
+            }
+            Action::InsertPptx => {
+                if let Some(f) = platform::pick_pptx() {
+                    let c = self.view_world().center();
+                    self.open_pptx_file(&f, c);
+                }
+            }
+            Action::InsertPptxIndex(k) => {
+                if let Some(f) = platform::list_pptx_files().into_iter().nth(k) {
+                    let c = self.view_world().center();
+                    self.open_pptx_file(&f, c);
+                }
             }
             Action::InsertCadIndex(k) => {
                 if let Some(f) = platform::list_cad_files().into_iter().nth(k) {

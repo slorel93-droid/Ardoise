@@ -423,6 +423,7 @@ impl App {
                     item(ui, "⏺ Filmer l'ardoise (vidéo)", "F9", Action::RecordBoard, &mut a);
                     item(ui, "📄 Fichier / PDF…", "", Action::InsertFile, &mut a);
                     item(ui, "📐 Dessin DWG / DXF…", "", Action::InsertCad, &mut a);
+                    item(ui, "📽 Présentation PowerPoint…", "", Action::InsertPptx, &mut a);
                     item(ui, "🔗 Lien web…", "Ctrl+K", Action::InsertLink, &mut a);
                     if ui.add(Button::new("★ Bibliothèque de formes").shortcut_text("I")).clicked() {
                         self.show_library = true;
@@ -607,6 +608,19 @@ impl App {
                         });
                     } else {
                         item(ui, "📐  Dessin DWG / DXF…", "", Action::InsertCad);
+                    }
+                    if cfg!(target_os = "android") {
+                        let files = platform::list_pptx_files();
+                        ui.menu_button("📽  Présentation PowerPoint", |ui| {
+                            if files.is_empty() {
+                                ui.label(RichText::new("Copiez vos fichiers .pptx dans Documents/Ardoise : ils apparaîtront ici.").weak().small());
+                            }
+                            for (k, f) in files.iter().enumerate() {
+                                item(ui, &platform::file_name(&f.to_string_lossy()), "", Action::InsertPptxIndex(k));
+                            }
+                        });
+                    } else {
+                        item(ui, "📽  Présentation PowerPoint…", "", Action::InsertPptx);
                     }
                     item(ui, "🔗  Lien web…", "Ctrl+K", Action::InsertLink);
                     item(ui, "▦  Tableau", "", Action::InsertTable);
@@ -1699,6 +1713,7 @@ impl App {
     }
 
     fn windows(&mut self, ctx: &Context) {
+        self.ppt_import_ui(ctx);
         // impression / export
         if let Some(mut d) = self.output_dialog.take() {
             let mut keep = true;

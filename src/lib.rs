@@ -6,6 +6,8 @@
 mod app;
 mod cad;
 mod cad_board;
+mod pptx;
+mod pptx_board;
 mod canvas;
 mod layers;
 mod layout;

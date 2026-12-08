@@ -534,7 +534,7 @@ impl App {
             ui.add_space(6.0);
             ui.vertical_centered(|ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
-                let tools: [(Tool, &str); 15] = [
+                let tools: [(Tool, &str); 16] = [
                     (Tool::Select, "Sélection (V)\nCliquer, glisser, redimensionner"),
                     (Tool::Hand, "Main (H)\nAstuce : Espace + glisser ou clic molette"),
                     (Tool::Text, "Texte (T)\nAstuce : double-cliquez n'importe où"),
@@ -546,6 +546,7 @@ impl App {
                     (Tool::Connector, "Connecteur coudé (C)\nRelie deux éléments à angle droit"),
                     (Tool::Line, "Ligne (L)\nS'accroche aux points des dessins DWG (Ctrl = sans accroche)"),
                     (Tool::Measure, "Cote (Q)\nGlissez d'un point à l'autre : la longueur réelle s'affiche.\nLes extrémités s'accrochent aux points des dessins DWG / DXF."),
+                    (Tool::Trim, "Ajuster / couper (J)\nCliquez la partie d'une ligne à enlever : elle est coupée aux intersections avec les autres lignes (comme AJUSTER / TRIM dans AutoCAD)."),
                     (Tool::Pen, "Crayon (P)"),
                     (Tool::Marker, "Surligneur (M)"),
                     (Tool::Eraser, "Gomme (E)\nEfface une partie des traits du crayon et du surligneur.\nS Pen : maintenez le bouton du stylet pour gommer."),
@@ -788,10 +789,26 @@ impl App {
     /// Contenu du panneau des propriétés : d'abord ce que l'on modifie le plus
     /// (couleurs, texte, disposition), puis les calques de la sélection, repliés.
     fn props_contents(&mut self, ui: &mut Ui) {
-        if self.selection.is_empty() {
+        if self.edit_cmd.is_some() {
+            self.edit_cmd_panel(ui);
+        } else if self.selection.is_empty() {
             self.tool_style_ui(ui);
         } else {
             self.selection_ui(ui);
+            ui.add_space(6.0);
+            ui.label(RichText::new("Modifier (CAO)").strong()).on_hover_text("Avec un point de base qui s'accroche aux points du dessin, comme dans AutoCAD");
+            ui.horizontal_wrapped(|ui| {
+                use crate::cad_edit::EditOp;
+                for (op, t) in [(EditOp::Move, "↔ Déplacer"), (EditOp::Copy, "📋 Copier"), (EditOp::Rotate, "⟳ Rotation"), (EditOp::Scale, "🔍 Échelle")] {
+                    if ui.button(t).clicked() {
+                        self.actions.push(Action::EditCmd(op));
+                    }
+                }
+                if ui.button("✂ Ajuster").on_hover_text("Outil Ajuster / couper (J)").clicked() {
+                    self.selection.clear();
+                    self.tool = Tool::Trim;
+                }
+            });
             ui.add_space(6.0);
             ui.separator();
             self.selection_layers_ui(ui);
@@ -1022,6 +1039,7 @@ impl App {
             Tool::Marker => "Surligneur",
             Tool::Eraser => "Gomme",
             Tool::Measure => "Cote",
+            Tool::Trim => "Ajuster / couper",
             _ => "",
         };
         ui.heading(name);
@@ -1044,6 +1062,10 @@ impl App {
                 if let Some(c) = self.color_row(ui, self.style.note_color, &NOTE_COLORS, false, "tn") {
                     self.style.note_color = c;
                 }
+            }
+            Tool::Trim => {
+                ui.label(RichText::new("Cliquez la partie d'une ligne à enlever : elle est coupée aux intersections avec les autres lignes et cercles (aussi ceux d'un DWG). Sans intersection, la ligne entière est supprimée. Ctrl+Z pour revenir.").weak().small());
+                ui.label(RichText::new("Pour couper les lignes d'un DWG lui-même, décomposez-le d'abord (Propriétés, « Modifier le dessin »).").weak().small());
             }
             Tool::Measure => {
                 ui.label(RichText::new("Glissez d'un point à l'autre. Les extrémités s'accrochent aux extrémités, milieux et centres du dessin (carré vert). Maj = horizontal / vertical / 45°, Ctrl = sans accroche.").weak().small());
@@ -1699,7 +1721,13 @@ impl App {
         }
         let pos = self.canvas.center_bottom() + vec2(0.0, -24.0);
         egui::Area::new(egui::Id::new("toasts")).fixed_pos(pos).pivot(Align2::CENTER_BOTTOM).order(egui::Order::Tooltip).interactable(false).show(ctx, |ui| {
+            // largeur fixée d'après le texte : sinon la zone, ancrée au centre, se réduit
+            // à un mot par ligne
+            let maxw = (self.canvas.width() - 60.0).clamp(160.0, 560.0);
             for (msg, _) in &self.toasts {
+                let w = ui.painter().layout_no_wrap(msg.clone(), egui::FontId::proportional(14.0), Color32::WHITE).size().x;
+                ui.set_min_width(w.min(maxw));
+                ui.set_max_width(maxw);
                 egui::Frame::new()
                     .fill(Color32::from_rgba_unmultiplied(35, 37, 42, 235))
                     .corner_radius(CornerRadius::same(8))
@@ -2026,7 +2054,7 @@ impl App {
         });
         self.actions.extend(acts);
 
-        let tool_keys: [(Key, Tool); 16] = [
+        let tool_keys: [(Key, Tool); 17] = [
             (Key::C, Tool::Connector),
             (Key::V, Tool::Select),
             (Key::H, Tool::Hand),
@@ -2038,6 +2066,7 @@ impl App {
             (Key::A, Tool::Arrow),
             (Key::L, Tool::Line),
             (Key::Q, Tool::Measure),
+            (Key::J, Tool::Trim),
             (Key::P, Tool::Pen),
             (Key::M, Tool::Marker),
             (Key::E, Tool::Eraser),
@@ -2234,6 +2263,11 @@ fn paint_tool_icon(p: &egui::Painter, r: egui::Rect, tool: Tool, col: Color32) {
         }
         Tool::Line => {
             p.line_segment([r.left_bottom() + vec2(3.0, -3.0), r.right_top() + vec2(-3.0, 3.0)], st);
+        }
+        Tool::Trim => {
+            // ciseaux sur une ligne
+            p.line_segment([r.left_bottom() + vec2(1.0, -4.0), r.right_bottom() + vec2(-1.0, -4.0)], Stroke::new(1.2, col.gamma_multiply(0.6)));
+            p.text(c - vec2(0.0, 2.0), Align2::CENTER_CENTER, "✂", FontId::proportional(17.0), col);
         }
         Tool::Measure => {
             // cote : trait à deux flèches + traits de rappel

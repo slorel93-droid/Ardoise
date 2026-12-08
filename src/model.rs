@@ -224,6 +224,10 @@ pub enum Kind {
         mono: bool,
         /// Épaisseur des traits à l'écran (px).
         line_px: f32,
+        /// Primitives (indices triés de la conversion) devenues des éléments modifiables
+        /// de l'ardoise par « Modifier une zone » : elles ne sont plus dessinées ici.
+        #[serde(default)]
+        edited: Vec<u32>,
     },
 }
 
@@ -479,7 +483,8 @@ impl Item {
 
     /// Peut recevoir une extrémité de connecteur.
     pub fn linkable(&self) -> bool {
-        !matches!(self.kind, Kind::Arrow { .. } | Kind::Pen { .. })
+        // un dessin DWG n'accroche pas les flèches : on dessine DEDANS (accrochage à ses points)
+        !matches!(self.kind, Kind::Arrow { .. } | Kind::Pen { .. } | Kind::Cad { .. })
     }
 
     /// Mise à l'échelle affine de `from` vers `to` (redimensionnement d'une sélection multiple).

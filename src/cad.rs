@@ -598,6 +598,8 @@ pub struct PaintOpts<'a> {
     pub px_per_unit: f32,
     /// Partie visible, en repère local du dessin.
     pub view: Rect,
+    /// Primitives devenues des éléments de l'ardoise (indices triés) : non dessinées.
+    pub skip: &'a [u32],
 }
 
 /// Dessine `d` ; `map` = point local du dessin → écran.
@@ -607,8 +609,11 @@ pub fn paint(painter: &egui::Painter, d: &CadDrawing, map: impl Fn(Pos2) -> Pos2
     // en dessous d'un demi-pixel, un élément n'est qu'un point : on l'ignore
     let tiny = 0.6 / k.max(1e-9);
     let mut shapes: Vec<S> = Vec::new();
-    for p in &d.prims {
+    for (i, p) in d.prims.iter().enumerate() {
         if !o.visible.get(p.layer as usize).copied().unwrap_or(true) || !p.bbox.intersects(o.view) {
+            continue;
+        }
+        if !o.skip.is_empty() && o.skip.binary_search(&(i as u32)).is_ok() {
             continue;
         }
         if p.bbox.width() < tiny && p.bbox.height() < tiny {
@@ -702,5 +707,26 @@ mod roundtrip {
                 println!("{:?} ({n0} ents) -> {ext}: {res}", p.file_name().unwrap());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod big {
+    /// Génère un gros plan de test (grille de 60 000 lignes) : BIG_DWG=/chemin.dwg
+    #[test]
+    fn make_big() {
+        let Ok(out) = std::env::var("BIG_DWG") else { return };
+        let mut doc = acadrust::CadDocument::new();
+        doc.header.insertion_units = 4;
+        for i in 0..300 {
+            for j in 0..100 {
+                let (x, y) = (i as f64 * 100.0, j as f64 * 100.0);
+                let _ = doc.add_entity(acadrust::entities::EntityType::Line(acadrust::entities::Line::from_coords(x, y, 0.0, x + 80.0, y, 0.0)));
+                let _ = doc.add_entity(acadrust::entities::EntityType::Line(acadrust::entities::Line::from_coords(x, y, 0.0, x, y + 80.0, 0.0)));
+            }
+        }
+        acadrust::DwgWriter::write_to_file(&out, &doc).unwrap();
+        let d = super::parse(&std::fs::read(&out).unwrap()).unwrap();
+        println!("big: {} prims", d.prims.len());
     }
 }

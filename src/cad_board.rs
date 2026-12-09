@@ -208,6 +208,82 @@ impl App {
         if unit.is_empty() { s } else { format!("{s} {unit}") }
     }
 
+    /// Échelle réelle autour de `w` : unités réelles par unité d'ardoise et nom de l'unité.
+    /// Dessin DWG sous le point, sinon repère d'un dessin décomposé, sinon pixels.
+    pub fn real_scale_at(&self, w: Pos2) -> (f32, String) {
+        if let Some(it) = self.cad_under(w).and_then(|id| self.item(id)) {
+            if let Kind::Cad { unit, .. } = &it.kind {
+                return (cad_scale(it), unit.clone());
+            }
+        }
+        if let Some(f) = &self.cad_frame {
+            return (f.scale as f32, f.unit.clone());
+        }
+        (1.0, "px".into())
+    }
+
+    /// Formate une longueur réelle (virgule décimale, unité).
+    pub fn fmt_len(v: f32, unit: &str) -> String {
+        let dec = if unit == "px" { 0 } else { default_decimals(unit) as usize };
+        let s = format!("{:.*}", dec, v).replace('.', ",");
+        if unit.is_empty() { s } else { format!("{s} {unit}") }
+    }
+
+    /// Largeur / hauteur exactes d'un élément (en unités réelles du dessin DWG).
+    pub fn size_ui(&mut self, ui: &mut Ui, first: &Item) {
+        if !first.rotates_as_box() || matches!(first.kind, Kind::Cad { .. } | Kind::Table { .. } | Kind::Text { .. }) {
+            return;
+        }
+        let (k, unit) = self.real_scale_at(first.rect.center());
+        let (mut w, mut h) = (first.rect.width() * k, first.rect.height() * k);
+        let (w0, h0) = (w, h);
+        ui.label(egui::RichText::new("Dimensions").strong()).on_hover_text(if unit == "px" {
+            "En pixels de l'ardoise (insérez un DWG pour travailler en mm)".to_string()
+        } else {
+            format!("En {unit}, à l'échelle du dessin DWG")
+        });
+        let speed = (w0.max(h0) / 200.0).max(0.01) as f64;
+        let dec = if unit == "px" { 0 } else { default_decimals(&unit).max(1) as usize };
+        ui.horizontal(|ui| {
+            ui.label("L");
+            ui.add(egui::DragValue::new(&mut w).speed(speed).range(0.001..=1.0e9).max_decimals(dec).suffix(format!(" {unit}")));
+            ui.label("H");
+            ui.add(egui::DragValue::new(&mut h).speed(speed).range(0.001..=1.0e9).max_decimals(dec).suffix(format!(" {unit}")));
+        });
+        if (w - w0).abs() > 1e-6 || (h - h0).abs() > 1e-6 {
+            let (nw, nh) = (w / k, h / k);
+            let id = first.id;
+            self.checkpoint_tag("size");
+            if let Some(it) = self.item_mut(id) {
+                let orig = it.clone();
+                // coin haut-gauche fixe (élément droit) ; centre fixe s'il est tourné
+                let r = if it.rotation == 0.0 {
+                    Rect::from_min_size(orig.rect.min, vec2(nw, nh))
+                } else {
+                    Rect::from_center_size(orig.rect.center(), vec2(nw, nh))
+                };
+                it.resize_from(&orig, r);
+            }
+            self.mark_dirty();
+        }
+    }
+
+    /// Dimensions affichées près du pointeur pendant qu'on trace un rectangle ou une ligne.
+    pub fn paint_live_size(&self, painter: &Painter) {
+        let Drag::Create { id, .. } = &self.drag else { return };
+        let Some(it) = self.item(*id) else { return };
+        let (k, unit) = self.real_scale_at(it.rect.center());
+        let (txt, at) = match &it.kind {
+            Kind::Shape { .. } => (format!("{} × {}", Self::fmt_len(it.rect.width() * k, &unit), Self::fmt_len(it.rect.height() * k, &unit)), self.to_screen(it.rect.max)),
+            Kind::Arrow { a, b, dim: None, .. } => (Self::fmt_len(a.distance(*b) * k, &unit), self.to_screen(*b)),
+            _ => return,
+        };
+        let g = painter.layout_no_wrap(txt, egui::FontId::proportional(13.0), Color32::WHITE);
+        let r = Rect::from_min_size(at + vec2(12.0, 10.0), g.size() + vec2(12.0, 6.0));
+        painter.rect_filled(r, 5.0, Color32::from_rgba_unmultiplied(30, 41, 59, 225));
+        painter.galley(r.min + vec2(6.0, 3.0), g, Color32::WHITE);
+    }
+
     // ------------------------------------------------------------ rendu
 
     /// Dessine un élément `Kind::Cad` (sans sa rotation, appliquée ensuite par le canevas).

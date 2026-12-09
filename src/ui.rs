@@ -1146,6 +1146,9 @@ impl App {
         ui.add_space(4.0);
         let z = self.zoom;
         self.rotation_ui(ui, &sel, &first);
+        if sel.len() == 1 {
+            self.size_ui(ui, &first);
+        }
 
         if same_kind {
             match &first.kind {

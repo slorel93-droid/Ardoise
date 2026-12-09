@@ -144,7 +144,7 @@ pub enum Job {
     /// Fin de l'enregistrement vidéo (None = annulé).
     RecDone(Result<Option<PathBuf>, String>),
     Saved(Result<(), String>),
-    Printed(Result<(), String>),
+    Printed(Result<Option<String>, String>),
     /// Fichiers confiés par une deuxième instance (double-clic sur un .ardoise).
     Inbox(Vec<PathBuf>),
 }
@@ -238,6 +238,8 @@ pub struct OutputDialog {
     pub scope: u8,
     pub white: bool,
     pub high: bool,
+    /// Mise en page et échelle (impression).
+    pub page: crate::print::PageSetup,
 }
 
 #[derive(Default)]
@@ -1685,7 +1687,8 @@ impl App {
                 Job::Ocr { doc, at, res } => self.on_ocr(doc, at, res),
                 Job::RecDone(res) => self.on_rec_done(res),
                 Job::Printed(r) => match r {
-                    Ok(()) => self.toast("Document envoyé à l'imprimante"),
+                    Ok(None) => self.toast("Document envoyé à l'imprimante"),
+                    Ok(Some(w)) => self.toast(format!("Document envoyé à l'imprimante. {w}")),
                     Err(e) => self.toast(format!("Impression impossible : {e}")),
                 },
                 Job::Saved(r) => {
@@ -1821,11 +1824,13 @@ impl App {
             }
             Action::ExportPng => {
                 self.stop_edit();
-                self.output_dialog = Some(OutputDialog { print: false, scope: if self.selection.len() > 1 { 1 } else { 0 }, white: !self.dark, high: true });
+                self.output_dialog = Some(OutputDialog::new(false, if self.selection.len() > 1 { 1 } else { 0 }, !self.dark, true));
             }
             Action::Print => {
                 self.stop_edit();
-                self.output_dialog = Some(OutputDialog { print: true, scope: if self.selection.len() > 1 { 1 } else { 0 }, white: true, high: false });
+                let mut d = OutputDialog::new(true, if self.selection.len() > 1 { 1 } else { 0 }, true, true);
+                self.init_print(&mut d);
+                self.output_dialog = Some(d);
             }
             Action::Group => {
                 if self.selection.len() < 2 {

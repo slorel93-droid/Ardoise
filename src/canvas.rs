@@ -609,7 +609,9 @@ impl App {
 
         if self.render.is_none() {
             self.handle_view_input(ui, &resp);
-            if self.cad_zone.is_some() {
+            if self.output_dialog.as_ref().is_some_and(|d| d.print) {
+                self.print_preview_input(ui, &resp);
+            } else if self.cad_zone.is_some() {
                 self.cad_zone_input(ui, &resp);
             } else if self.edit_cmd.is_some() {
                 self.edit_cmd_input(ui, &resp);
@@ -633,7 +635,7 @@ impl App {
 
         self.paint_background(&painter);
         self.paint_items(&painter);
-        if !self.export_hide_ui {
+        if !self.export_hide_ui && !self.print_preview_active() {
             self.paint_selection(&painter);
             // aperçu de l'élément en cours de glisser depuis la bibliothèque
             if let (Some(item), Some(p)) = (egui::DragAndDrop::payload::<LibItem>(ui.ctx()), ui.input(|i| i.pointer.hover_pos())) {
@@ -647,7 +649,7 @@ impl App {
         }
         self.text_editor(ui);
         self.cell_editor(ui);
-        if self.edit_cmd.is_none() && self.cad_zone.is_none() {
+        if self.edit_cmd.is_none() && self.cad_zone.is_none() && !self.output_dialog.as_ref().is_some_and(|d| d.print) {
             self.context_menu(ui, &resp);
         }
         self.paint_overlays(ui, &painter);
@@ -1762,7 +1764,7 @@ impl App {
             Color32::from_rgb(248, 248, 245)
         };
         painter.rect_filled(self.canvas, 0.0, bg);
-        if !self.show_grid || self.export_hide_ui {
+        if !self.show_grid || self.export_hide_ui || self.print_preview_active() {
             return;
         }
         let mut step = 24.0;
@@ -2372,6 +2374,7 @@ impl App {
             self.paint_cad_hint(painter);
             self.paint_edit_cmd(painter);
             self.paint_cad_zone(painter);
+            self.paint_print_preview(painter);
         }
         self.paint_trash(ctx);
         self.paint_eraser_cursor(ctx);

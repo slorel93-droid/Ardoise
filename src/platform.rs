@@ -276,12 +276,15 @@ pub fn print_setup() -> Option<PrintTarget> {
     None
 }
 
+/// Imprime une image. `size_mm` = taille exacte sur le papier (impression à
+/// l'échelle, centrée sur la feuille) ; None = ajustée à la page.
+/// Ok(Some(_)) = imprimé, avec un avertissement à afficher.
 #[cfg(windows)]
-pub fn print_image(t: PrintTarget, img: image::RgbaImage, title: &str) -> Result<(), String> {
-    win::print_image(t, img, title)
+pub fn print_image(t: PrintTarget, img: image::RgbaImage, title: &str, size_mm: Option<(f32, f32)>) -> Result<Option<String>, String> {
+    win::print_image(t, img, title, size_mm)
 }
 #[cfg(not(windows))]
-pub fn print_image(_t: PrintTarget, _img: image::RgbaImage, _title: &str) -> Result<(), String> {
+pub fn print_image(_t: PrintTarget, _img: image::RgbaImage, _title: &str, _size_mm: Option<(f32, f32)>) -> Result<Option<String>, String> {
     Err("impression disponible uniquement sous Windows".into())
 }
 
@@ -460,11 +463,12 @@ mod win {
         }
     }
 
-    pub fn print_image(t: super::PrintTarget, img: image::RgbaImage, title: &str) -> Result<(), String> {
+    pub fn print_image(t: super::PrintTarget, img: image::RgbaImage, title: &str, size_mm: Option<(f32, f32)>) -> Result<Option<String>, String> {
         use windows::core::PCWSTR;
         use windows::Win32::Graphics::Gdi::{
             DeleteDC, GetDeviceCaps, SetBrushOrgEx, SetStretchBltMode, StretchDIBits, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-            DIB_RGB_COLORS, HALFTONE, HDC, HORZRES, SRCCOPY, VERTRES,
+            DIB_RGB_COLORS, HALFTONE, HDC, HORZRES, LOGPIXELSX, LOGPIXELSY, PHYSICALHEIGHT, PHYSICALOFFSETX, PHYSICALOFFSETY,
+            PHYSICALWIDTH, SRCCOPY, VERTRES,
         };
         use windows::Win32::Storage::Xps::{EndDoc, EndPage, StartDocW, StartPage, DOCINFOW};
         unsafe {
@@ -475,12 +479,39 @@ mod win {
                 let _ = DeleteDC(hdc);
                 return Err("imprimante non disponible".into());
             }
+            let mut warn = None;
             // orientation automatique : on fait pivoter l'image si besoin
-            let img = if (img.width() > img.height()) != (pw > ph) { image::imageops::rotate90(&img) } else { img };
+            let turn = (img.width() > img.height()) != (pw > ph) && img.width() != img.height();
+            let img = if turn { image::imageops::rotate90(&img) } else { img };
             let (iw, ih) = (img.width() as i32, img.height() as i32);
-            let s = (pw as f32 * 0.97 / iw as f32).min(ph as f32 * 0.97 / ih as f32);
-            let (dw, dh) = ((iw as f32 * s) as i32, (ih as f32 * s) as i32);
-            let (x, y) = ((pw - dw) / 2, (ph - dh) / 2);
+            let (x, y, dw, dh) = match size_mm {
+                Some((w_mm, h_mm)) => {
+                    // taille réelle : millimètres -> points de l'imprimante, centré sur la feuille physique
+                    let (w_mm, h_mm) = if turn { (h_mm, w_mm) } else { (w_mm, h_mm) };
+                    let dpx = GetDeviceCaps(Some(hdc), LOGPIXELSX).max(1) as f32;
+                    let dpy = GetDeviceCaps(Some(hdc), LOGPIXELSY).max(1) as f32;
+                    let fw = GetDeviceCaps(Some(hdc), PHYSICALWIDTH).max(pw);
+                    let fh = GetDeviceCaps(Some(hdc), PHYSICALHEIGHT).max(ph);
+                    let ox = GetDeviceCaps(Some(hdc), PHYSICALOFFSETX);
+                    let oy = GetDeviceCaps(Some(hdc), PHYSICALOFFSETY);
+                    let dw = (w_mm / 25.4 * dpx).round() as i32;
+                    let dh = (h_mm / 25.4 * dpy).round() as i32;
+                    let tol = (dpx / 25.4 * 2.0) as i32; // 2 mm
+                    if dw > fw + tol || dh > fh + tol {
+                        warn = Some(format!(
+                            "Le papier de l'imprimante ({:.0} × {:.0} mm) est plus petit que le format choisi : les bords sont coupés, l'échelle est respectée.",
+                            fw as f32 / dpx * 25.4,
+                            fh as f32 / dpy * 25.4
+                        ));
+                    }
+                    ((fw - dw) / 2 - ox, (fh - dh) / 2 - oy, dw, dh)
+                }
+                None => {
+                    let s = (pw as f32 * 0.97 / iw as f32).min(ph as f32 * 0.97 / ih as f32);
+                    let (dw, dh) = ((iw as f32 * s) as i32, (ih as f32 * s) as i32);
+                    ((pw - dw) / 2, (ph - dh) / 2, dw, dh)
+                }
+            };
             let mut bgra = img.into_raw();
             for px in bgra.chunks_exact_mut(4) {
                 px.swap(0, 2);
@@ -510,7 +541,7 @@ mod win {
             }
             EndDoc(hdc);
             let _ = DeleteDC(hdc);
-            Ok(())
+            Ok(warn)
         }
     }
 

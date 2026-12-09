@@ -14,6 +14,7 @@ mod layers;
 mod layout;
 mod model;
 mod platform;
+mod print;
 mod clipboard;
 mod render;
 mod shot;

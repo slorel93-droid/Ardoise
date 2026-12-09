@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 pub enum Purpose {
     Png(PathBuf),
-    Print(platform::PrintTarget),
+    /// Imprimante, et taille exacte sur le papier en mm (impression à l'échelle).
+    Print(platform::PrintTarget, Option<(f32, f32)>),
 }
 
 pub struct RenderJob {
@@ -168,10 +169,10 @@ impl App {
                 Ok(()) => self.toast(format!("Image exportée ({} × {} px)", out.width(), out.height())),
                 Err(e) => self.toast(format!("Export impossible : {e}")),
             },
-            Some(Purpose::Print(target)) => {
+            Some(Purpose::Print(target, size_mm)) => {
                 let title = self.path.as_ref().map(|p| platform::file_name(&p.to_string_lossy())).unwrap_or_else(|| "Ardoise".into());
                 std::thread::spawn(move || {
-                    let r = platform::print_image(target, out, &title);
+                    let r = platform::print_image(target, out, &title, size_mm);
                     let _ = tx.send(Job::Printed(r));
                 });
                 self.toast("Impression en cours…");

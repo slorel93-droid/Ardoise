@@ -5,7 +5,7 @@ use crate::app::*;
 use crate::cad::{self, CadDrawing, Shape as CShape};
 use crate::model::*;
 use crate::platform;
-use acadrust::entities::{Circle, Ellipse, EntityType, Line, LwPolyline, MText};
+use acadrust::entities::{BoundaryEdge, BoundaryPath, Circle, Ellipse, EntityType, Hatch, Line, LwPolyline, MText, PolylineEdge};
 use acadrust::types::{Color as AcColor, Vector2, Vector3};
 use acadrust::{CadDocument, Layer};
 use egui::{pos2, vec2, Color32, Painter, Pos2, Rect, Stroke, Ui};
@@ -50,8 +50,21 @@ fn units_code(u: &str) -> i16 {
     }
 }
 
-fn layer_visibility(d: &CadDrawing, hidden: &[String]) -> Vec<bool> {
-    d.layers.iter().map(|l| !hidden.iter().any(|h| *h == l.name)).collect()
+/// Calque où se trouve vraiment `name` après les fusions.
+pub fn merged_layer<'a>(merged: &'a [(String, String)], name: &'a str) -> &'a str {
+    merged.iter().find(|(s, _)| s == name).map(|(_, t)| t.as_str()).unwrap_or(name)
+}
+
+/// Nom (après fusion) de chaque calque du dessin.
+fn layer_names(d: &CadDrawing, merged: &[(String, String)]) -> Vec<String> {
+    d.layers.iter().map(|l| merged_layer(merged, &l.name).to_string()).collect()
+}
+
+fn layer_visibility(d: &CadDrawing, hidden: &[String], merged: &[(String, String)]) -> Vec<bool> {
+    d.layers.iter().map(|l| {
+        let n = merged_layer(merged, &l.name);
+        !hidden.iter().any(|h| h == n)
+    }).collect()
 }
 
 impl App {
@@ -70,7 +83,7 @@ impl App {
         let hidden_layers = d.layers.iter().filter(|l| l.off).map(|l| l.name.clone()).collect();
         let id = self.push_item(
             rect,
-            Kind::Cad { asset, key, name, size: [d.size.x, d.size.y], unit: d.units.clone(), hidden_layers, mono: false, line_px: 1.0, edited: vec![] },
+            Kind::Cad { asset, key, name, size: [d.size.x, d.size.y], unit: d.units.clone(), hidden_layers, mono: false, line_px: 1.0, edited: vec![], merged: vec![] },
         );
         if d.truncated {
             self.toast("Dessin très chargé : seule une partie est affichée.");
@@ -125,11 +138,11 @@ impl App {
                 continue;
             }
             match &it.kind {
-                Kind::Cad { hidden_layers, .. } => {
+                Kind::Cad { hidden_layers, merged, .. } => {
                     let Some(d) = self.cad_drawing(it) else { continue };
                     let s = it.rect.width() / d.size.x.max(1e-9);
                     let local = (it.to_local(w) - it.rect.min) / s;
-                    let vis = layer_visibility(&d, hidden_layers);
+                    let vis = layer_visibility(&d, hidden_layers, merged);
                     if let Some(p) = cad::nearest_snap(&d, &vis, local.to_pos2(), tol / s) {
                         consider(it.to_world(it.rect.min + p.to_vec2() * s));
                     }
@@ -288,7 +301,7 @@ impl App {
 
     /// Dessine un élément `Kind::Cad` (sans sa rotation, appliquée ensuite par le canevas).
     pub fn paint_cad(&self, painter: &Painter, it: &Item) {
-        let Kind::Cad { hidden_layers, mono, line_px, edited, .. } = &it.kind else { return };
+        let Kind::Cad { hidden_layers, mono, line_px, edited, merged, .. } = &it.kind else { return };
         let sr = self.rect_to_screen(it.rect);
         let Some(d) = self.cad_drawing(it) else {
             let txt = match &it.kind {
@@ -308,7 +321,7 @@ impl App {
         for c in &corners[1..] {
             view.extend_with(c.to_pos2());
         }
-        let vis = layer_visibility(&d, hidden_layers);
+        let vis = layer_visibility(&d, hidden_layers, merged);
         let origin = sr.min;
         let opts = cad::PaintOpts { visible: &vis, mono: *mono, ink: self.ink(INK), dark: self.dark, line_px: *line_px, px_per_unit: k, view, skip: edited };
         cad::paint(painter, &d, |p| origin + p.to_vec2() * k, &opts);
@@ -366,12 +379,13 @@ impl App {
     /// seulement celles qui touchent la zone ; le reste du dessin reste tel quel.
     pub fn explode_cad(&mut self, id: u64, zone: Option<Rect>) {
         let Some(it) = self.item(id).cloned() else { return };
-        let Kind::Cad { hidden_layers, mono, line_px, unit, edited, .. } = &it.kind else { return };
+        let Kind::Cad { hidden_layers, mono, line_px, unit, edited, merged, .. } = &it.kind else { return };
         let Some(d) = self.cad_drawing(&it) else {
             self.toast("Le dessin n'est pas encore chargé.");
             return;
         };
-        let vis = layer_visibility(&d, hidden_layers);
+        let vis = layer_visibility(&d, hidden_layers, merged);
+        let lnames = layer_names(&d, merged);
         let s = it.rect.width() / d.size.x.max(1e-9);
         let to_w = |p: Pos2| it.to_world(it.rect.min + p.to_vec2() * s);
         // zone ramenée dans le repère du dessin
@@ -409,7 +423,7 @@ impl App {
         for &pi in &picked {
             let p = &d.prims[pi];
             let color = if *mono { INK } else { p.color.map(|c| cad::readable(c, self.dark)).unwrap_or(INK) };
-            let lname = d.layers[p.layer as usize].name.clone();
+            let lname = lnames[p.layer as usize].clone();
             let (rect, kind, rot) = match &p.shape {
                 CShape::Poly { pts, closed } if pts.len() == 2 && !closed => {
                     let (a, b) = (to_w(pts[0]), to_w(pts[1]));
@@ -593,12 +607,14 @@ impl App {
             .cloned();
         let (mut doc, frame) = match &reference {
             Some(r) => {
-                let Kind::Cad { asset, edited, unit, .. } = &r.kind else { unreachable!() };
+                let Kind::Cad { asset, edited, unit, merged, .. } = &r.kind else { unreachable!() };
                 let bytes = self.assets.get(asset).map(|a| a.bytes.clone()).ok_or("Fichier du dessin introuvable.")?;
                 // dessin dont une partie est devenue modifiable : on ne peut plus repartir du
                 // fichier d'origine (ces entités y seraient en double) ; on réécrit tout
                 let doc = if edited.is_empty() {
-                    cad::read_document(&bytes)?
+                    let mut doc = cad::read_document(&bytes)?;
+                    apply_merges(&mut doc, merged);
+                    doc
                 } else {
                     let mut d = CadDocument::new();
                     d.header.insertion_units = units_code(unit);
@@ -648,7 +664,20 @@ impl App {
                         ex.poly(&layer, *color, points, false);
                     }
                 }
-                Kind::Shape { shape, stroke, text, size, text_color, .. } => {
+                Kind::Shape { shape, stroke, fill, text, size, text_color, .. } => {
+                    if fill.a() > 0 {
+                        // remplissage : hachure pleine sous le contour
+                        let outline: Vec<Pos2> = if matches!(shape, ShapeKind::Ellipse) {
+                            let (c, rx, ry) = (it.rect.center(), it.rect.width() / 2.0, it.rect.height() / 2.0);
+                            (0..72).map(|i| {
+                                let t = i as f32 / 72.0 * std::f32::consts::TAU;
+                                it.to_world(c + vec2(rx * t.cos(), ry * t.sin()))
+                            }).collect()
+                        } else {
+                            it.corners().to_vec()
+                        };
+                        ex.fill(&layer, *fill, &outline);
+                    }
                     if matches!(shape, ShapeKind::Ellipse) {
                         ex.ellipse(&layer, *stroke, it);
                     } else {
@@ -670,15 +699,16 @@ impl App {
                 Kind::Cad { .. } => {
                     // autre dessin : ses primitives, dans le repère de la référence
                     if let Some(d) = self.cad_drawing(it) {
-                        let Kind::Cad { hidden_layers, edited, .. } = &it.kind else { continue };
-                        let vis = layer_visibility(&d, hidden_layers);
+                        let Kind::Cad { hidden_layers, edited, merged, .. } = &it.kind else { continue };
+                        let vis = layer_visibility(&d, hidden_layers, merged);
+                        let lnames = layer_names(&d, merged);
                         let s = it.rect.width() / d.size.x.max(1e-9);
                         let to_w = |p: Pos2| it.to_world(it.rect.min + p.to_vec2() * s);
                         for (pi, p) in d.prims.iter().enumerate() {
                             if !vis[p.layer as usize] || edited.binary_search(&(pi as u32)).is_ok() {
                                 continue;
                             }
-                            let ln = d.layers[p.layer as usize].name.clone();
+                            let ln = lnames[p.layer as usize].clone();
                             let col = p.color.unwrap_or(INK);
                             match &p.shape {
                                 CShape::Poly { pts, closed } => {
@@ -695,6 +725,122 @@ impl App {
             }
         }
         Ok((doc, skipped))
+    }
+
+    // ------------------------------------------------------------ fusion de calques
+
+    /// Tous les calques de l'ardoise : ceux des dessins DWG (après fusion) et les noms de
+    /// calque des éléments décomposés.
+    pub fn all_layer_names(&self) -> Vec<String> {
+        let mut out: Vec<String> = vec![];
+        let mut push = |n: &str| {
+            if !n.trim().is_empty() && !out.iter().any(|x| x == n) {
+                out.push(n.to_string());
+            }
+        };
+        for it in &self.items {
+            match &it.kind {
+                Kind::Cad { merged, .. } => {
+                    if let Some(d) = self.cad_drawing(it) {
+                        for n in layer_names(&d, merged) {
+                            push(&n);
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(n) = &it.name {
+                        push(n);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Réunit les calques `sources` dans `target`, sur tous les dessins et éléments.
+    pub fn merge_layers(&mut self, sources: &[String], target: &str) {
+        let sources: Vec<String> = sources.iter().filter(|s| *s != target).cloned().collect();
+        if sources.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        let drawings: Vec<(u64, Option<Arc<CadDrawing>>)> = self.items.iter().filter(|i| matches!(i.kind, Kind::Cad { .. })).map(|i| (i.id, self.cad_drawing(i))).collect();
+        let mut moved = 0;
+        for (id, d) in drawings {
+            let Some(it) = self.item_mut(id) else { continue };
+            let Kind::Cad { merged, hidden_layers, .. } = &mut it.kind else { continue };
+            for p in merged.iter_mut() {
+                if sources.contains(&p.1) {
+                    p.1 = target.to_string();
+                }
+            }
+            if let Some(d) = d {
+                for l in &d.layers {
+                    if sources.contains(&l.name) && !merged.iter().any(|(s, _)| *s == l.name) {
+                        merged.push((l.name.clone(), target.to_string()));
+                    }
+                }
+            }
+            merged.retain(|(s, t)| s != t);
+            hidden_layers.retain(|h| !sources.contains(h));
+        }
+        for it in self.items.iter_mut() {
+            if it.name.as_ref().is_some_and(|n| sources.contains(n)) {
+                it.name = Some(target.to_string());
+                moved += 1;
+            }
+        }
+        let _ = moved;
+        self.mark_dirty();
+        self.toast(format!("{} calque{} fusionné{} dans « {target} ».", sources.len(), if sources.len() > 1 { "s" } else { "" }, if sources.len() > 1 { "s" } else { "" }));
+    }
+
+    /// Fenêtre « Fusionner des calques ».
+    pub fn layer_merge_ui(&mut self, ctx: &egui::Context) {
+        let Some((mut sel, mut target)) = self.layer_merge.take() else { return };
+        let names = self.all_layer_names();
+        let mut keep = true;
+        let mut go = false;
+        egui::Window::new("🔗 Fusionner des calques").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
+            ui.set_min_width(320.0);
+            ui.label("1. Cochez les calques à réunir :");
+            egui::ScrollArea::vertical().id_salt("merge_layers_scroll").max_height(260.0).show(ui, |ui| {
+                for n in &names {
+                    let mut on = sel.contains(n);
+                    if ui.checkbox(&mut on, n).changed() {
+                        sel.retain(|x| x != n);
+                        if on {
+                            sel.push(n.clone());
+                        }
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label("2. Dans le calque :");
+                egui::ComboBox::from_id_salt("merge_target").selected_text(if target.is_empty() { "—".to_string() } else { target.clone() }).show_ui(ui, |ui| {
+                    for n in &names {
+                        ui.selectable_value(&mut target, n.clone(), n);
+                    }
+                });
+            });
+            ui.small("Les éléments gardent leur couleur ; les calques vidés disparaissent aussi du DWG exporté.");
+            let n = sel.iter().filter(|s| **s != target).count();
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(n > 0 && !target.is_empty(), egui::Button::new(format!("Fusionner ({n})"))).clicked() {
+                    go = true;
+                }
+                if ui.button("Annuler").clicked() {
+                    keep = false;
+                }
+            });
+        });
+        if go {
+            self.merge_layers(&sel, &target);
+        } else if keep {
+            self.layer_merge = Some((sel, target));
+        }
     }
 
     // ------------------------------------------------------------ panneau Propriétés
@@ -737,13 +883,28 @@ impl App {
                     self.apply("cad_layers", |i| if let Kind::Cad { hidden_layers, .. } = &mut i.kind { hidden_layers.clear() });
                 }
                 if ui.small_button("Aucun").clicked() {
-                    let all: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
+                    let all: Vec<String> = match &first.kind {
+                        Kind::Cad { merged, .. } => layer_names(d, merged),
+                        _ => vec![],
+                    };
                     self.apply("cad_layers", |i| if let Kind::Cad { hidden_layers, .. } = &mut i.kind { *hidden_layers = all.clone() });
                 }
             });
             let hid = hidden_layers.clone();
+            let merged_now = match &first.kind {
+                Kind::Cad { merged, .. } => merged.clone(),
+                _ => vec![],
+            };
+            let mut shown: Vec<cad::CadLayer> = vec![];
+            for l in &d.layers {
+                let n = merged_layer(&merged_now, &l.name);
+                if !shown.iter().any(|x| x.name == n) {
+                    let color = d.layers.iter().find(|x| x.name == n).map(|x| x.color).unwrap_or(l.color);
+                    shown.push(cad::CadLayer { name: n.to_string(), color, off: false });
+                }
+            }
             egui::ScrollArea::vertical().id_salt("cad_layers_scroll").max_height(220.0).show(ui, |ui| {
-                for l in &d.layers {
+                for l in &shown {
                     let mut on = !hid.contains(&l.name);
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
@@ -762,6 +923,9 @@ impl App {
                     });
                 }
             });
+        }
+        if ui.button("🔗 Fusionner des calques…").on_hover_text("Réunit plusieurs calques en un seul (comme FUSIONCALQUE / LAYMRG d'AutoCAD). Les éléments gardent leur couleur ; l'export DWG / DXF suit.").clicked() {
+            self.actions.push(Action::MergeLayers);
         }
         ui.add_space(6.0);
         if ui.button("📏 Coter sur le dessin").on_hover_text("Outil Cote (Q) : glissez d'un point à l'autre, les extrémités s'accrochent aux points du dessin").clicked() {
@@ -859,6 +1023,43 @@ fn ac_color(c: Color32) -> AcColor {
     }
 }
 
+/// Fusions de calques appliquées au document d'origine : les entités passent sur le calque
+/// de destination (en gardant leur couleur apparente) et les calques vidés sont supprimés.
+fn apply_merges(doc: &mut CadDocument, merged: &[(String, String)]) {
+    if merged.is_empty() {
+        return;
+    }
+    let mut colors: Vec<(String, AcColor)> = vec![];
+    for (s, t) in merged {
+        let sc = doc.layers.get(s).map(|l| l.color.clone());
+        if let Some(c) = &sc {
+            colors.push((s.clone(), c.clone()));
+        }
+        if doc.layers.get(t).is_none() {
+            let mut nl = Layer::new(t);
+            if let Some(c) = sc {
+                nl.color = c;
+            }
+            let _ = doc.layers.add(nl);
+        }
+    }
+    for e in doc.entities_mut() {
+        let c = e.common_mut();
+        let Some((s, t)) = merged.iter().find(|(s, _)| s.eq_ignore_ascii_case(&c.layer)) else { continue };
+        if matches!(c.color, AcColor::ByLayer) {
+            if let Some((_, lc)) = colors.iter().find(|(n, _)| n == s) {
+                c.color = lc.clone();
+            }
+        }
+        c.layer = t.clone();
+    }
+    for (s, _) in merged {
+        if !s.eq_ignore_ascii_case("0") && !s.eq_ignore_ascii_case("Defpoints") {
+            doc.layers.remove(s);
+        }
+    }
+}
+
 impl Exporter<'_> {
     fn ensure_layer(&mut self, name: &str) {
         if self.doc.layers.get(name).is_none() {
@@ -904,6 +1105,26 @@ impl Exporter<'_> {
         self.add(layer, color, EntityType::LwPolyline(pl));
     }
 
+    /// Surface pleine (hachure SOLID) délimitée par le contour fermé `pts`.
+    fn fill(&mut self, layer: &str, color: Color32, pts: &[Pos2]) {
+        if pts.len() < 3 {
+            return;
+        }
+        let v: Vec<Vector2> = pts
+            .iter()
+            .map(|p| {
+                let (x, y) = self.frame.map(*p);
+                Vector2::new(x, y)
+            })
+            .collect();
+        let mut path = BoundaryPath::external();
+        path.add_edge(BoundaryEdge::Polyline(PolylineEdge::new(v, true)));
+        let mut h = Hatch::solid();
+        h.add_path(path);
+        // couleur exacte même si c'est l'encre (pas de couleur 7 noir/blanc pour un fond)
+        self.add(layer, Color32::from_rgb(color.r(), color.g(), color.b()), EntityType::Hatch(Box::new(h)));
+    }
+
     fn circle(&mut self, layer: &str, color: Color32, c: Pos2, r: f32) {
         let mut ci = Circle::new();
         ci.center = self.v3(c);
@@ -940,5 +1161,38 @@ impl Exporter<'_> {
         m.rectangle_width = 0.0;
         m.attachment_point = if centered { acadrust::entities::AttachmentPoint::MiddleCenter } else { acadrust::entities::AttachmentPoint::TopLeft };
         self.add(layer, color, EntityType::MText(Box::new(m)));
+    }
+}
+
+#[cfg(test)]
+mod merge_fill {
+    use super::*;
+
+    /// Fusion de calques + rectangle plein → DWG / DXF → relecture.
+    #[test]
+    fn merge_and_fill_roundtrip() {
+        let Ok(p) = std::env::var("CAD_MERGE_DWG") else { return };
+        let bytes = std::fs::read(&p).unwrap();
+        let mut doc = cad::read_document(&bytes).unwrap();
+        let (_, d) = cad::load_now(&bytes).unwrap();
+        let names: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
+        println!("calques avant : {names:?}");
+        let merged = vec![(names[0].clone(), names[1].clone())];
+        apply_merges(&mut doc, &merged);
+        let frame = Frame { origin: d.origin, rect_min: Pos2::ZERO, scale: 1.0, item: None };
+        let it = Item { id: 1, rect: Rect::from_min_size(pos2(100.0, 100.0), vec2(500.0, 300.0)), kind: Kind::Pen { points: vec![], color: INK, width: 1.0 }, locked: false, group: None, hidden: false, name: None, rotation: 0.3, text_angle: 0.0, text_upright: false };
+        let mut ex = Exporter { doc: &mut doc, frame: &frame };
+        ex.fill("ARDOISE", Color32::from_rgb(255, 200, 0), &it.corners());
+        for ext in ["dwg", "dxf"] {
+            let out = std::env::temp_dir().join(format!("merge.{ext}"));
+            if ext == "dwg" { acadrust::DwgWriter::write_to_file(&out, &doc).unwrap() } else { acadrust::DxfWriter::new(&doc).write_to_file(&out).unwrap() }
+            let back = cad::read_document(&std::fs::read(&out).unwrap()).unwrap();
+            let layers: Vec<String> = back.layers.iter().map(|l| l.name.clone()).collect();
+            let hatches: Vec<String> = back.entities().filter_map(|e| if let EntityType::Hatch(h) = e { Some(format!("{} solid={} paths={} color={:?}", h.common.layer, h.is_solid, h.paths.len(), h.common.color)) } else { None }).collect();
+            let on_src = back.entities().filter(|e| e.common().layer == names[0]).count();
+            println!("{ext}: calques {layers:?}\n  hachures {hatches:?}\n  entités restées sur {} : {on_src}", names[0]);
+            assert!(!layers.contains(&names[0]) || names[0] == "0");
+            assert_eq!(hatches.iter().filter(|h| h.starts_with("ARDOISE solid=true")).count(), 1);
+        }
     }
 }

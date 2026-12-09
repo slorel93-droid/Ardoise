@@ -21,6 +21,8 @@
 - **Modifier (CAO)** sur la sélection (Propriétés ou clic droit) : **Déplacer**, **Copier**, **Rotation**, **Échelle** avec un point de base qui s'accroche aux points du dessin, comme dans AutoCAD ; angle ou facteur aussi à taper. Échap ou clic droit annule.
 - **Ajuster / couper (J)** : cliquez la partie d'une ligne à enlever, elle est coupée aux intersections avec les autres lignes et cercles (comme AJUSTER / TRIM).
 - **Exporter en DWG / DXF** (menu Fichier ou Propriétés) : on repart du fichier d'origine, intact, et les annotations de l'ardoise y sont ajoutées dans les coordonnées du dessin (calque ARDOISE, cotes sur ARDOISE_COTES). Images, fichiers et tableaux ne sont pas exportés.
+- Les formes remplies (rectangles, ellipses…) sont exportées avec leur remplissage : une hachure pleine (SOLID) de la même couleur, sous le contour.
+- **Fusionner des calques** (Propriétés du dessin ou menu Fichier) : cochez les calques à réunir et choisissez le calque de destination. Les éléments gardent leur couleur ; à l'export, les calques vidés disparaissent du DWG.
 
 ## Imprimer à l'échelle
 - **Fichier → Imprimer** (Ctrl+P) ouvre un aperçu : la feuille apparaît sur l'ardoise, ce qui est grisé autour ne sera pas imprimé. La fenêtre se place à droite.

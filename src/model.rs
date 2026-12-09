@@ -228,6 +228,9 @@ pub enum Kind {
         /// de l'ardoise par « Modifier une zone » : elles ne sont plus dessinées ici.
         #[serde(default)]
         edited: Vec<u32>,
+        /// Calques fusionnés : (calque d'origine, calque de destination).
+        #[serde(default)]
+        merged: Vec<(String, String)>,
     },
 }
 

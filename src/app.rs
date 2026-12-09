@@ -221,6 +221,7 @@ pub enum Action {
     /// Android : n-ième présentation de `platform::list_pptx_files`.
     InsertPptxIndex(usize),
     ExportCad,
+    MergeLayers,
     ExplodeCad(u64),
     CadZone(u64),
     EditCmd(crate::cad_edit::EditOp),
@@ -413,6 +414,8 @@ pub struct App {
     pub output_dialog: Option<OutputDialog>,
     /// Choix des diapositives à importer d'une présentation PowerPoint.
     pub ppt_import: Option<crate::pptx_board::PptImport>,
+    /// Fenêtre « Fusionner des calques » : calques cochés, calque de destination.
+    pub layer_merge: Option<(Vec<String>, String)>,
 
     // ---- onglets & accueil
     pub doc_uid: u64,
@@ -524,6 +527,7 @@ impl App {
             render_white: false,
             output_dialog: None,
             ppt_import: None,
+            layer_merge: None,
             doc_uid: 0,
             tabs: vec![Doc::default()],
             active: 0,
@@ -2008,6 +2012,13 @@ impl App {
                 if let Some(f) = platform::list_cad_files().into_iter().nth(k) {
                     let c = self.view_world().center();
                     self.add_paths(vec![f], c);
+                }
+            }
+            Action::MergeLayers => {
+                if self.all_layer_names().len() < 2 {
+                    self.toast("Il faut au moins deux calques (insérez un dessin DWG).");
+                } else {
+                    self.layer_merge = Some((vec![], String::new()));
                 }
             }
             Action::ExportCad => {

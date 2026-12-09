@@ -387,6 +387,7 @@ impl App {
                     item(ui, "🖶 Imprimer…", "Ctrl+P", Action::Print, &mut a);
                     item(ui, "Exporter en image PNG…", "Ctrl+E", Action::ExportPng, &mut a);
                     item(ui, "📐 Exporter en DWG / DXF…", "", Action::ExportCad, &mut a);
+                    item(ui, "🔗 Fusionner des calques…", "", Action::MergeLayers, &mut a);
                     ui.separator();
                     if ui.button("Quitter").clicked() {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1745,6 +1746,7 @@ impl App {
 
     fn windows(&mut self, ctx: &Context) {
         self.ppt_import_ui(ctx);
+        self.layer_merge_ui(ctx);
         // impression / export
         if let Some(mut d) = self.output_dialog.take() {
             let mut keep = true;

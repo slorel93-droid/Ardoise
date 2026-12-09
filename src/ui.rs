@@ -1751,20 +1751,34 @@ impl App {
             let mut go = false;
             let title = if d.print { "🖶 Imprimer" } else { "🖼 Exporter en image PNG" };
             let has_sel = !self.selection.is_empty();
-            egui::Window::new(title).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+            // à l'impression, la fenêtre se met sur le côté : l'aperçu de la feuille est sur l'ardoise
+            let (anchor, off) = if d.print { (Align2::RIGHT_TOP, vec2(-16.0, 16.0)) } else { (Align2::CENTER_CENTER, Vec2::ZERO) };
+            egui::Window::new(title).collapsible(false).resizable(false).anchor(anchor, off).show(ctx, |ui| {
                 ui.set_min_width(330.0);
                 ui.label(RichText::new("Contenu").strong());
+                let scaled = d.print && d.page.scaled();
+                let scope0 = d.scope;
                 ui.radio_value(&mut d.scope, 0, "Toute l'ardoise");
                 ui.add_enabled_ui(has_sel, |ui| {
                     ui.radio_value(&mut d.scope, 1, "Les éléments sélectionnés");
                 });
                 ui.radio_value(&mut d.scope, 2, "Ce qui est affiché à l'écran");
+                if scaled {
+                    ui.label(RichText::new("À l'échelle, c'est la feuille qui décide : glissez-la sur l'ardoise, ce choix ne fait que la centrer.").weak().small());
+                }
+                if d.scope != scope0 && d.print {
+                    if let Some(r) = self.output_region(d.scope) {
+                        d.page.center = r.center();
+                        d.page.refit = true;
+                    }
+                }
                 ui.add_space(4.0);
                 ui.checkbox(&mut d.white, "Fond blanc");
                 ui.checkbox(&mut d.high, "Haute définition");
                 if d.print {
+                    self.page_setup_ui(ui, &mut d);
                     ui.add_space(4.0);
-                    ui.label(RichText::new("Le contenu est ajusté à une page ; l'orientation est choisie automatiquement.\nAstuce : l'imprimante « Microsoft Print to PDF » crée un PDF.").weak().small());
+                    ui.label(RichText::new("Le format choisi ici doit être aussi celui de l'imprimante.\nAstuce : l'imprimante « Microsoft Print to PDF » crée un PDF.").weak().small());
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -1776,6 +1790,13 @@ impl App {
                     }
                 });
             });
+            if go || !keep {
+                // l'aperçu a déplacé la vue : on la remet comme avant
+                if let Some((o, z)) = d.page.saved_view.take() {
+                    self.offset = o;
+                    self.zoom = z;
+                }
+            }
             if go {
                 self.launch_output(d);
             } else if keep {
@@ -2160,8 +2181,18 @@ impl App {
         };
         let long = if d.high { 4200 } else { 2400 };
         if d.print {
+            let Some(frame) = self.print_frame(&d) else {
+                self.toast("Rien à imprimer");
+                return;
+            };
+            // à l'échelle : la feuille est rendue à 300 (ou 200) points par pouce
+            let (pw, ph) = d.page.printable_mm();
+            let dpi = if d.high { 300.0 } else { 200.0 };
+            let px = ((pw.max(ph) / 25.4 * dpi) as u32).clamp(1200, 9000);
+            let size_mm = if d.page.scaled() { Some((pw, ph)) } else { None };
+            let _ = region;
             match platform::print_setup() {
-                Some(t) => self.start_render(region, long, d.white, crate::render::Purpose::Print(t)),
+                Some(t) => self.start_render(frame, px, d.white, crate::render::Purpose::Print(t, size_mm)),
                 None => {
                     if !cfg!(windows) {
                         self.toast("Impression disponible sous Windows");

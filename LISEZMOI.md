@@ -22,6 +22,13 @@
 - **Ajuster / couper (J)** : cliquez la partie d'une ligne à enlever, elle est coupée aux intersections avec les autres lignes et cercles (comme AJUSTER / TRIM).
 - **Exporter en DWG / DXF** (menu Fichier ou Propriétés) : on repart du fichier d'origine, intact, et les annotations de l'ardoise y sont ajoutées dans les coordonnées du dessin (calque ARDOISE, cotes sur ARDOISE_COTES). Images, fichiers et tableaux ne sont pas exportés.
 
+## Imprimer à l'échelle
+- **Fichier → Imprimer** (Ctrl+P) ouvre un aperçu : la feuille apparaît sur l'ardoise, ce qui est grisé autour ne sera pas imprimé. La fenêtre se place à droite.
+- **Format** (A4 à A0, Letter, Tabloid) et **orientation** portrait / paysage.
+- **Échelle** : « Ajuster à la page », ou 1:1 à 1:5000 (ou une valeur libre). Les mesures réelles viennent du dessin DWG / DXF imprimé (son unité, dans Propriétés) ; sans dessin, seule l'option « Ajuster à la page » est disponible.
+- À l'échelle, la feuille garde sa taille réelle : glissez-la sur l'ardoise pour choisir la partie du plan à imprimer. Elle est centrée sur le papier avec 5 mm de marge.
+- Choisissez le même format de papier dans la boîte de dialogue de l'imprimante ; si le papier est plus petit, l'échelle est gardée et les bords sont coupés (un message le signale).
+
 ## Importer depuis PowerPoint
 - **Insérer** : menu Insérer → « Présentation PowerPoint… », bouton « + », ou glisser-déposer un .pptx. On choisit les diapositives ; chacune est posée sur l'ardoise avec son fond (cadre) et ses objets **modifiables** : formes (rectangles, ellipses, losanges, flèches, organigramme… avec leur texte et leurs couleurs), zones de texte et titres (taille, gras, italique, puces), traits et connecteurs (pointes de flèche, coudés, courbes), images (rognage gardé), tableaux, groupes. Les formes libres deviennent des traits.
 - **Groupée par diapositive** (option) : un clic sélectionne la diapositive entière, un second clic l'objet. Clic droit → Dissocier pour libérer les objets.

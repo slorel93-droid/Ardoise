@@ -2374,6 +2374,7 @@ impl App {
             self.paint_cad_hint(painter);
             self.paint_edit_cmd(painter);
             self.paint_cad_zone(painter);
+            self.paint_live_size(painter);
             self.paint_print_preview(painter);
         }
         self.paint_trash(ctx);
